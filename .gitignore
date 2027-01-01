@@ -1,0 +1,8 @@
+# 构建产物与测试临时目录
+dist/
+.test-tmp/
+.test-tmp-*/
+*.pyc
+__pycache__/
+.dbg*
+*.log
