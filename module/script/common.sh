@@ -343,13 +343,26 @@ generic_pct() {
 
 # ---------- 设备节点 ----------
 # 写内核节点并回读校验；失败返回 1，绝不伪造成功。
+# NW_REASON 记录最近一次结果：ok / missing / symlink / write_fail / readback
+# NW_READBACK 记录失败后实际回读值（空表示节点不可读），用于区分权限问题与厂商限频压低。
 node_write() { # path value
-    [ -e "$1" ] || return 1
-    [ -L "$1" ] && return 1
+    NW_REASON=ok
+    NW_READBACK=
+    [ -e "$1" ] || { NW_REASON=missing; return 1; }
+    [ -L "$1" ] && { NW_REASON=symlink; return 1; }
     chmod 0666 "$1" 2>/dev/null
-    printf '%s\n' "$2" > "$1" 2>/dev/null || return 1
+    if ! printf '%s\n' "$2" > "$1" 2>/dev/null; then
+        NW_REASON=write_fail
+        NW_READBACK=$(cat "$1" 2>/dev/null | tr -d ' \r\n')
+        return 1
+    fi
     nw_rv=$(cat "$1" 2>/dev/null)
-    [ "$nw_rv" = "$2" ]
+    if [ "$nw_rv" = "$2" ]; then
+        return 0
+    fi
+    NW_REASON=readback
+    NW_READBACK=$(printf '%s' "$nw_rv" | tr -d ' \r\n')
+    return 1
 }
 
 read_boot_id() {
@@ -647,4 +660,183 @@ cfb_restore() {
     fi
     rm -f "$STATE/cfb_active" "$STATE/cfb_logged" "$STATE/cfb_orig" 2>/dev/null
     return 0
+}
+
+# ---------- 小米 HyperOS 限频组件兼容（migt / mi_game / FEAS perfmgr） ----------
+# 小米 / Redmi HyperOS 的 migt（mi_game 狂暴引擎）与 FEAS perfmgr 通过 freq_qos 给 CPU
+# 设置 max 约束；约束生效时 root 写 scaling_max_freq 会被内核压回（回读低于目标）。
+# 平时不主动修改这些参数：只有 cpu_policy 写上限失败时才由 mi_prepare 临时把已知限频
+# 参数置为中性值并重试；引擎每拍只对已接管的状态做看护；暂停 / 卸载 / 关闭 mi_unlock
+# 时按首次接管前的原值恢复。
+mi_migt_dir() {
+    if [ -d "$SYSFS/module/migt/parameters" ]; then
+        printf '%s' "$SYSFS/module/migt/parameters"
+    elif [ -d "$SYSFS/module/mi_game/parameters" ]; then
+        printf '%s' "$SYSFS/module/mi_game/parameters"
+    fi
+}
+mi_perfmgr_node() { printf '%s' "$SYSFS/module/perfmgr/parameters/perfmgr_enable"; }
+mi_glk_dir() { printf '%s' "$PROC/sys/glk"; }
+mi_migt_present() {
+    [ -n "$(mi_migt_dir)" ] && return 0
+    [ -d "$(mi_glk_dir)" ] && return 0
+    [ -e "$SYSFS/module/migt" ] && return 0
+    [ -e "$SYSFS/module/mi_game" ] && return 0
+    return 1
+}
+mi_perfmgr_present() { [ -e "$(mi_perfmgr_node)" ]; }
+mi_present() { mi_migt_present || mi_perfmgr_present; }
+mi_state_file() { printf '%s/mi_orig.tsv' "$STATE"; }
+mi_active() { [ -f "$STATE/mi_active" ]; }
+
+mi_read_raw() { # path -> 单行并压缩空白
+    if [ -r "$1" ]; then
+        cat "$1" 2>/dev/null | tr '\r\n\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//'
+    fi
+}
+mi_norm() { printf '%s' "$1" | tr -d ' \t\r\n'; }
+
+# "0:3500000 1:0 ..." -> "0:0 1:0 ..."；纯数字或空格式返回 "0"
+mi_zero_like() {
+    case "$1" in
+        *:*)
+            mzl_out=
+            for mzl_t in $1; do
+                mzl_k=${mzl_t%%:*}
+                case "$mzl_k" in ''|*[!0-9]*) continue ;; esac
+                mzl_out="$mzl_out $mzl_k:0"
+            done
+            mzl_out=${mzl_out# }
+            [ -n "$mzl_out" ] || mzl_out=0
+            printf '%s' "$mzl_out" ;;
+        *) printf '0' ;;
+    esac
+}
+# 每核 ceiling 抬到 INT_MAX（无约束）；纯数字或空格式返回 2147483647
+mi_max_like() {
+    case "$1" in
+        *:*)
+            mml_out=
+            for mml_t in $1; do
+                mml_k=${mml_t%%:*}
+                case "$mml_k" in ''|*[!0-9]*) continue ;; esac
+                mml_out="$mml_out $mml_k:2147483647"
+            done
+            mml_out=${mml_out# }
+            [ -n "$mml_out" ] || mml_out=2147483647
+            printf '%s' "$mml_out" ;;
+        *) printf '2147483647' ;;
+    esac
+}
+mi_zero_tokens() {
+    mzt_out=
+    for mzt_t in $1; do mzt_out="$mzt_out 0"; done
+    mzt_out=${mzt_out# }
+    [ -n "$mzt_out" ] || mzt_out=0
+    printf '%s' "$mzt_out"
+}
+
+mi_orig_save() { # path orig
+    mi_f=$(mi_state_file)
+    [ -d "$STATE" ] || mkdir -p "$STATE" 2>/dev/null
+    if ! grep -F -q "$1$TAB" "$mi_f" 2>/dev/null; then
+        printf '%s\t%s\n' "$1" "$2" >> "$mi_f" 2>/dev/null
+    fi
+    return 0
+}
+
+# 需要时写入并回读；有实际修改时设置 mi_changed=1。不直接写日志，由 mi_prepare 汇总。
+mi_write_if_changed() { # path desired
+    [ -e "$1" ] || return 0
+    mwc_cur=$(mi_read_raw "$1")
+    [ "$(mi_norm "$mwc_cur")" = "$(mi_norm "$2")" ] && return 0
+    mi_orig_save "$1" "$mwc_cur"
+    chmod 0666 "$1" 2>/dev/null
+    printf '%s\n' "$2" > "$1" 2>/dev/null || return 0
+    mwc_rv=$(mi_read_raw "$1")
+    [ "$(mi_norm "$mwc_rv")" = "$(mi_norm "$2")" ] || return 0
+    mi_changed=1
+    if [ "$1" = "$(mi_perfmgr_node)" ]; then mi_pf_changed=1; fi
+    return 0
+}
+
+# 主动接管：把已知的小米限频参数置为中性值并保存原值。
+# 返回 2 表示本次有修改（调用方应重写 CPU 上限）；0 无变更 / 未检测到 / 开关关闭。
+mi_prepare() {
+    mi_present || return 0
+    flag_on mi_unlock || return 0
+    mi_changed=0
+    mi_pf_changed=0
+    mi_d=$(mi_migt_dir)
+    if [ -n "$mi_d" ]; then
+        if [ -e "$mi_d/migt_freq" ]; then
+            mi_c=$(mi_read_raw "$mi_d/migt_freq")
+            mi_write_if_changed "$mi_d/migt_freq" "$(mi_zero_like "$mi_c")"
+        fi
+        if [ -e "$mi_d/migt_ceiling_freq" ]; then
+            mi_c=$(mi_read_raw "$mi_d/migt_ceiling_freq")
+            mi_write_if_changed "$mi_d/migt_ceiling_freq" "$(mi_max_like "$mi_c")"
+        fi
+        [ -e "$mi_d/glk_disable" ] && mi_write_if_changed "$mi_d/glk_disable" 1
+        [ -e "$mi_d/glk_fbreak_enable" ] && mi_write_if_changed "$mi_d/glk_fbreak_enable" 0
+        [ -e "$mi_d/glk_freq_limit_start" ] && mi_write_if_changed "$mi_d/glk_freq_limit_start" 0
+        [ -e "$mi_d/glk_freq_limit_walt" ] && mi_write_if_changed "$mi_d/glk_freq_limit_walt" 0
+    fi
+    mi_gd=$(mi_glk_dir)
+    if [ -d "$mi_gd" ]; then
+        [ -e "$mi_gd/glk_disable" ] && mi_write_if_changed "$mi_gd/glk_disable" 1
+        [ -e "$mi_gd/freq_break_enable" ] && mi_write_if_changed "$mi_gd/freq_break_enable" 0
+        if [ -e "$mi_gd/game_maxfreq_limit" ]; then
+            mi_c=$(mi_read_raw "$mi_gd/game_maxfreq_limit")
+            mi_write_if_changed "$mi_gd/game_maxfreq_limit" "$(mi_zero_tokens "$mi_c")"
+        fi
+    fi
+    if mi_perfmgr_present; then
+        mi_write_if_changed "$(mi_perfmgr_node)" 0
+        [ "$mi_pf_changed" = 1 ] && sleep 0.2 2>/dev/null
+    fi
+    if [ "$mi_changed" = 1 ]; then
+        printf '1\n' > "$STATE/mi_active" 2>/dev/null
+        if [ ! -f "$STATE/mi_logged" ]; then
+            printf '1\n' > "$STATE/mi_logged" 2>/dev/null
+            lg_log info cpu "检测到小米限频组件（migt / FEAS perfmgr）覆盖 CPU 上限：已临时关闭限频参数并重试（暂停 / 卸载 / 关闭兼容开关时恢复）"
+        fi
+        return 2
+    fi
+    return 0
+}
+
+# 引擎每拍看护：只在已经接管过（state/mi_active）时重新确认，避免对正常小米设备无条件改动。
+mi_guard() {
+    mi_active || return 0
+    mi_prepare
+}
+
+mi_restore() {
+    mi_f=$(mi_state_file)
+    mi_n=0
+    if [ -f "$mi_f" ]; then
+        while IFS="$TAB" read -r mo_p mo_v; do
+            [ -n "$mo_p" ] || continue
+            [ -e "$mo_p" ] || continue
+            chmod 0666 "$mo_p" 2>/dev/null
+            if printf '%s\n' "$mo_v" > "$mo_p" 2>/dev/null; then
+                mi_n=$((mi_n + 1))
+            fi
+        done < "$mi_f"
+        [ "$mi_n" -gt 0 ] && lg_log info cpu "已恢复小米限频组件参数（${mi_n} 项）"
+    fi
+    rm -f "$mi_f" "$STATE/mi_active" "$STATE/mi_logged" 2>/dev/null
+    return 0
+}
+
+# 诊断 / 设备信息用摘要
+mi_component_text() {
+    mi_ct=
+    if mi_migt_present; then mi_ct="migt（狂暴引擎）"; fi
+    if mi_perfmgr_present; then
+        [ -n "$mi_ct" ] && mi_ct="$mi_ct + "
+        mi_ct="${mi_ct}FEAS perfmgr"
+    fi
+    printf '%s' "$mi_ct"
 }

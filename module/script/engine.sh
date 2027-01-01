@@ -488,6 +488,9 @@ do_tick() {
     # OPLUS CFB 看护：系统每次亮屏 / 唤醒都会重新启用 cpufreq_bouncing，本拍重新关闭并强制重写上限
     cfb_prepare
     if [ $? -eq 2 ]; then NEED_APPLY=1; fi
+    # 小米限频组件看护：仅当此前已接管过（state/mi_active）时，系统重新打开 migt / FEAS 后本拍重关并强制重写上限
+    mi_guard
+    if [ $? -eq 2 ]; then NEED_APPLY=1; fi
     if [ -z "$CUR" ] || [ "$WANT" != "$CUR" ] || [ "$PCT" != "$OLD_PCT" ]; then
         NEED_APPLY=1
     fi

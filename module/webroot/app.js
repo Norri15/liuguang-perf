@@ -29,7 +29,7 @@
   var MODE_ORDER = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
   var SCREEN_OFF_MODES = ['powersave', 'balance', 'performance'];
 
-  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率', tempwall: '自定义温度墙', cfb_unlock: '厂商限频兼容' };
+  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率', tempwall: '自定义温度墙', cfb_unlock: '厂商限频兼容', mi_unlock: '小米限频兼容' };
 
   // 性能系（性能 / 极速 / 狂暴）自定义温度墙四档阈值
   var TEMPWALLS = [
@@ -383,7 +383,8 @@
       display_oc: st.display_oc === 'on' ? 'on' : 'off',
       display_pin: st.display_pin === 'on' ? 'on' : 'off',
       tempwall: st.tempwall === 'on' ? 'on' : 'off',
-      cfb_unlock: st.cfb_unlock !== 'off' ? 'on' : 'off'
+      cfb_unlock: st.cfb_unlock !== 'off' ? 'on' : 'off',
+      mi_unlock: st.mi_unlock !== 'off' ? 'on' : 'off'
     };
     var toggles = document.querySelectorAll('[data-toggle]');
     for (var j = 0; j < toggles.length; j++) {
@@ -613,6 +614,26 @@
         : ('cpufreq_bouncing 当前 enable=' + cfbVal + (cfbUnlock
           ? '；调度期间由本模块每拍看护重新关闭，暂停调度 / 卸载 / 关闭兼容开关时恢复原值。'
           : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。'));
+    }
+    // 小米限频兼容（migt / mi_game 狂暴引擎 + FEAS perfmgr）
+    var miPres = st2.mi_present === '1';
+    $('mi-card').hidden = !miPres;
+    if (miPres) {
+      var miUnlock = st2.mi_unlock !== 'off';
+      var miAct = st2.mi_active === '1';
+      var miComp = [];
+      if (st2.mi_migt === '1') miComp.push('migt 狂暴引擎');
+      if (st2.mi_perfmgr === '1') miComp.push('FEAS perfmgr');
+      var miPf = String(st2.mi_pf_state === undefined ? '' : st2.mi_pf_state);
+      $('mi-pill').textContent = !miUnlock ? '兼容已关闭' : (miAct ? '兼容生效中' : '待命');
+      $('mi-pill').className = 'pill' + (miUnlock && miAct ? ' leaf-pill' : '');
+      $('mi-status').textContent = '检测到 ' + (miComp.length ? miComp.join(' + ') : '小米限频组件')
+        + (miPf !== '' ? '（perfmgr_enable=' + miPf + '）' : '')
+        + (miUnlock
+          ? (miAct
+            ? '；已临时关闭限频参数并保存原值，调度期间由本模块每拍看护，暂停 / 卸载 / 关闭开关时恢复。'
+            : '；尚未触发接管，仅当 scaling_max_freq 写入失败或回读被压低时自动关闭并重试。')
+          : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。');
     }
     var table = $('caps-table');
     var caps = S.caps || { rows: [], gen: {} };
@@ -995,13 +1016,14 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.3.1', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
+      version: 'v1.3.2', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
       soc_strategy: 'table', soc_topology: '2:2270000:3:3150000:2:2960000:1:3300000:', policy_count: '4', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
       screen_off_mode: 'powersave', heartbeat: '0', now: '0',
       tempwall: 'off', tempwall_l1: '84', tempwall_l2: '88', tempwall_l3: '92', tempwall_l4: '95',
       cfb_unlock: 'on', cfb_present: '0', cfb_state: '',
+      mi_unlock: 'on', mi_present: '1', mi_migt: '1', mi_perfmgr: '1', mi_pf_state: '0', mi_active: '1',
       threads: 'off', threads_strategy: 'smart', threads_bound: '0', threads_pkg: '-', threads_supported: '1',
       display_oc: 'off', display_hz: 'auto', display_pin: 'on', display_sf: 'off',
       display_modes: '60 90 120', display_stock_max: '120', display_target: '120', display_peak: '120', display_min: '60',
@@ -1073,7 +1095,7 @@
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '应用策略', value: 'table（策略表）' },
       { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.3.1' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.3.2' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }

@@ -185,53 +185,22 @@ generic_pct() {
     esac
 }
 
-do_apply() { # mode [thermal_pct]
-    aa_mode=$1
-    aa_pct=${2:-100}
-    valid_mode "$aa_mode" || { printf 'invalid mode: %s\n' "$aa_mode" >&2; return 1; }
-    valid_uint "$aa_pct" || aa_pct=100
-    [ "$aa_pct" -gt 100 ] 2>/dev/null && aa_pct=100
-    [ "$aa_pct" -lt 20 ] 2>/dev/null && aa_pct=20
-    lg_ensure_dirs
-    lock_acquire cpu_policy 20 || { cpu_log "另一个 CPU 策略实例正在运行，跳过模式 $aa_mode"; return 1; }
-    ppm_clear
-    snapshot_boot || :
-    # OPLUS CFB 厂商限频兼容：写上限前先临时关闭 cpufreq_bouncing，否则 scaling_max_freq 回读不变
-    cfb_prepare
-    cfb_rc=$?
-    if [ "$cfb_rc" = 1 ]; then
-        cpu_log "检测到 OPLUS cpufreq_bouncing（CFB）但写入 enable=0 失败，scaling_max_freq 可能被厂商限频覆盖"
-    fi
-    # 每拍只探测一次运行期 cpufreq policy，后续自动识别 / 策略表 / 自适应 / 通用兜底共用
-    aa_plist="$RUNTIME/.policies.$$"
-    soc_probe_policies > "$aa_plist" 2>/dev/null
-    aa_sig=$(soc_sig_from_file "$aa_plist")
-    aa_soc=$(conf_get soc '')
-    aa_saved_sig=$(conf_get soc_sig '')
-    # 自动识别：首次升级（无 soc_sig）、拓扑变化（系统更新 / 换机恢复）或旧 SoC 无策略表时重新匹配
-    if [ -n "$aa_sig" ]; then
-        if [ -z "$aa_saved_sig" ] || [ "$aa_sig" != "$aa_saved_sig" ] || [ -z "$aa_soc" ] ||
-           { [ "$aa_soc" != __generic__ ] && [ "$(profile_rows "$aa_soc")" -le 0 ]; }; then
-            aa_det=$(detect_soc)
-            aa_dsoc=${aa_det%%"$TAB"*}
-            aa_dsrc=${aa_det#*"$TAB"}
-            conf_set soc "$aa_dsoc"
-            conf_set soc_source "$aa_dsrc"
-            conf_set soc_sig "$aa_sig"
-            cpu_log "自动识别 SoC=${aa_dsoc}（${aa_dsrc}），运行期拓扑 ${aa_sig}"
-            aa_soc=$aa_dsoc
-        fi
-    elif [ -z "$aa_soc" ]; then
-        aa_soc=__generic__
-    fi
+# 把 node_write 的失败分类转成日志说明（区分权限问题与厂商 freq_qos 压低回读）
+cpu_fail_why() {
+    case "$NW_REASON" in
+        readback) printf '写后回读 %s，疑似被厂商限频 / QoS 压住' "${NW_READBACK:-空}" ;;
+        write_fail) printf '写节点失败（权限 / 只读），回读 %s' "${NW_READBACK:-空}" ;;
+        missing) printf '节点不存在' ;;
+        symlink) printf '节点是符号链接，已跳过' ;;
+        *) printf '标准节点与 PPM 均被拒' ;;
+    esac
+}
+
+# 执行一轮完整策略（table / adaptive / generic 兜底），结果写入全局 aa_ok / aa_fail / aa_src。
+# 独立成函数以便小米限频兼容接管后整轮重试，不复制三套选频逻辑。
+cpu_apply_strategy() {
     aa_ok=0
     aa_fail=0
-    aa_rows="$RUNTIME/.rows.$$"
-    : > "$aa_rows" 2>/dev/null
-    if [ -f "$TABLE" ] && [ "$aa_soc" != __generic__ ]; then
-        # 用 grep 先筛出本 SoC + 模式的几行，避免在 shell 里逐行扫全表
-        grep "^$aa_soc$TAB$aa_mode$TAB" "$TABLE" 2>/dev/null | cut -f3-6 > "$aa_rows"
-    fi
     aa_strat=generic
     if [ -s "$aa_rows" ]; then
         if soc_layout_matches "$aa_soc" "$aa_sig"; then aa_strat=table; else aa_strat=adaptive; fi
@@ -264,7 +233,7 @@ do_apply() { # mode [thermal_pct]
                 aa_ok=$((aa_ok + 1))
             else
                 aa_fail=$((aa_fail + 1))
-                cpu_log "簇 $ci 写上限失败：目标 ${aa_cap}kHz，选中 ${aa_target}kHz（标准节点与 PPM 均被拒）"
+                cpu_log "簇 $ci 写上限失败：目标 ${aa_cap}kHz，选中 ${aa_target}kHz（$(cpu_fail_why)）"
             fi
         done < "$aa_rows"
     elif [ "$aa_strat" = adaptive ]; then
@@ -286,13 +255,12 @@ do_apply() { # mode [thermal_pct]
                     aa_ok=$((aa_ok + 1))
                 else
                     aa_fail=$((aa_fail + 1))
-                    cpu_log "自适应写上限失败：policy $af_p 目标 ${aa_cap}kHz，选中 ${aa_target}kHz"
+                    cpu_log "自适应写上限失败：policy $af_p 目标 ${aa_cap}kHz，选中 ${aa_target}kHz（$(cpu_fail_why)）"
                 fi
                 aa_ci=$((aa_ci + 1))
             done < "$aa_plist"
         fi
     fi
-    rm -f "$aa_rows" 2>/dev/null
     if [ "$aa_ok" -le 0 ]; then
         aa_src=generic
         aa_ok=0
@@ -312,9 +280,67 @@ do_apply() { # mode [thermal_pct]
                 aa_ok=$((aa_ok + 1))
             else
                 aa_fail=$((aa_fail + 1))
+                cpu_log "通用兜底写上限失败：policy $ag_p 目标 ${aa_cap}kHz，选中 ${aa_target}kHz（$(cpu_fail_why)）"
             fi
         done < "$aa_plist"
     fi
+}
+
+do_apply() { # mode [thermal_pct]
+    aa_mode=$1
+    aa_pct=${2:-100}
+    valid_mode "$aa_mode" || { printf 'invalid mode: %s\n' "$aa_mode" >&2; return 1; }
+    valid_uint "$aa_pct" || aa_pct=100
+    [ "$aa_pct" -gt 100 ] 2>/dev/null && aa_pct=100
+    [ "$aa_pct" -lt 20 ] 2>/dev/null && aa_pct=20
+    lg_ensure_dirs
+    lock_acquire cpu_policy 20 || { cpu_log "另一个 CPU 策略实例正在运行，跳过模式 $aa_mode"; return 1; }
+    ppm_clear
+    snapshot_boot || :
+    # OPLUS CFB 厂商限频兼容：写上限前先临时关闭 cpufreq_bouncing，否则 scaling_max_freq 回读不变
+    cfb_prepare
+    cfb_rc=$?
+    if [ "$cfb_rc" = 1 ]; then
+        cpu_log "检测到 OPLUS cpufreq_bouncing（CFB）但写入 enable=0 失败，scaling_max_freq 可能被厂商限频覆盖"
+    fi
+    # 小米限频兼容只在已接管过时先重新确认，首次接管延迟到实际写入失败后（避免误关正常设备的 FEAS）
+    if mi_active; then mi_prepare >/dev/null 2>&1; fi
+    # 每拍只探测一次运行期 cpufreq policy，后续自动识别 / 策略表 / 自适应 / 通用兜底共用
+    aa_plist="$RUNTIME/.policies.$$"
+    soc_probe_policies > "$aa_plist" 2>/dev/null
+    aa_sig=$(soc_sig_from_file "$aa_plist")
+    aa_soc=$(conf_get soc '')
+    aa_saved_sig=$(conf_get soc_sig '')
+    # 自动识别：首次升级（无 soc_sig）、拓扑变化（系统更新 / 换机恢复）或旧 SoC 无策略表时重新匹配
+    if [ -n "$aa_sig" ]; then
+        if [ -z "$aa_saved_sig" ] || [ "$aa_sig" != "$aa_saved_sig" ] || [ -z "$aa_soc" ] ||
+           { [ "$aa_soc" != __generic__ ] && [ "$(profile_rows "$aa_soc")" -le 0 ]; }; then
+            aa_det=$(detect_soc)
+            aa_dsoc=${aa_det%%"$TAB"*}
+            aa_dsrc=${aa_det#*"$TAB"}
+            conf_set soc "$aa_dsoc"
+            conf_set soc_source "$aa_dsrc"
+            conf_set soc_sig "$aa_sig"
+            cpu_log "自动识别 SoC=${aa_dsoc}（${aa_dsrc}），运行期拓扑 ${aa_sig}"
+            aa_soc=$aa_dsoc
+        fi
+    elif [ -z "$aa_soc" ]; then
+        aa_soc=__generic__
+    fi
+    aa_rows="$RUNTIME/.rows.$$"
+    : > "$aa_rows" 2>/dev/null
+    if [ -f "$TABLE" ] && [ "$aa_soc" != __generic__ ]; then
+        # 用 grep 先筛出本 SoC + 模式的几行，避免在 shell 里逐行扫全表
+        grep "^$aa_soc$TAB$aa_mode$TAB" "$TABLE" 2>/dev/null | cut -f3-6 > "$aa_rows"
+    fi
+    cpu_apply_strategy
+    # 小米 HyperOS：标准节点写失败且检测到 migt / mi_game / FEAS perfmgr 时，临时关闭厂商限频参数后整轮重试一次
+    if [ "$aa_fail" -gt 0 ] && mi_present && flag_on mi_unlock; then
+        cpu_log "上限写入失败（$(cpu_fail_why)），尝试接管小米限频组件（$(mi_component_text)）后重试"
+        mi_prepare >/dev/null 2>&1
+        cpu_apply_strategy
+    fi
+    rm -f "$aa_rows" 2>/dev/null
     rm -f "$aa_plist" 2>/dev/null
     LG_POLICY_LIST=
     if [ "$aa_ok" -gt 0 ]; then
@@ -349,8 +375,9 @@ do_restore() {
     for rd in "$DEV/cpuctl/top-app" "$DEV/cpuctl/foreground"; do
         [ -e "$rd/cpu.uclamp.min" ] && node_write "$rd/cpu.uclamp.min" 0 2>/dev/null
     done
-    # 还原开机边界后再恢复 OPLUS CFB 原值（通常 enable=1）
+    # 还原开机边界后再恢复厂商限频原值（OPLUS CFB / 小米 migt·FEAS，通常恢复为系统默认启用）
     cfb_restore
+    mi_restore
     rm -f "$STATE/cur_mode" "$STATE/applied_pct" "$STATE/applied_source" "$STATE/counters" 2>/dev/null
     lock_release cpu_policy
     printf 'ok\trestore\n'

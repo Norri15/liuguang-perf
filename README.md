@@ -1,12 +1,12 @@
 # 流光 · 性能调度（Liuguang Perf）· 纳西妲主题
 
-面向 Magisk / KernelSU / APatch 的 Android 性能调度模块：把 SoC 功耗模型折算成每簇五档 CPU 上限表，由**单个决策引擎**按前台应用、负载、温度、电量与充电状态统一调度，支持**骁龙 8 Gen 3 及以上自动识别 cpufreq policy 并自适应应用策略**，并附带**温度墙调整**（自定义性能系温控阈值）、**线程调度**（关键线程绑核）、**屏幕超频**（高刷解锁 / 自定义 Hz）与纯本地的纳西妲主题 WebUI（净善宫绿金 × 极光玻璃，带 Q 版纳西妲吉祥物）。
+面向 Magisk / KernelSU / APatch 的 Android 性能调度模块：把 SoC 功耗模型折算成每簇五档 CPU 上限表，由**单个决策引擎**按前台应用、负载、温度、电量与充电状态统一调度，支持**骁龙 8 Gen 3 及以上自动识别 cpufreq policy 并自适应应用策略**，并附带**温度墙调整**（自定义性能系温控阈值）、**线程调度**（关键线程绑核）、**屏幕超频**（高刷解锁 / 自定义 Hz）、**小米 HyperOS 狂暴引擎 / FEAS 与 OPLUS CFB 厂商限频兼容**与纯本地的纳西妲主题 WebUI（净善宫绿金 × 极光玻璃，带 Q 版纳西妲吉祥物）。
 
 > **快，但不过火。** 不关闭温控、不升压、不写死频点、不改 governor；写失败如实记录，不伪造成功。
 
-- 版本：`v1.3.1`（versionCode `202701015`）
+- 版本：`v1.3.2`（versionCode `202701016`）
 - 模块 ID：`liuguang_perf`
-- 刷入包：`dist/liuguang-perf-v1.3.1-202701015.zip`（约 **174 KB**，含两张 Q 版纳西妲插画；纯脚本、无原生二进制、不限制架构）
+- 刷入包：`dist/liuguang-perf-v1.3.2-202701016.zip`（约 **177 KB**，含两张 Q 版纳西妲插画；纯脚本、无原生二进制、不限制架构）
 - 要求：Magisk / KernelSU / APatch + Root；WebUI 需要支持 KernelSU WebUI 桥接的管理器（Magisk 本体可用 KsuWebUIStandalone 打开 `webroot/index.html`）
 
 | 总览（深色） | 应用 | 调校 |
@@ -39,11 +39,11 @@
 | **温控写入** | `thermal_guard` 直接把 `HW×百分比` 的 kHz 写进 `scaling_max_freq`（不一定是真实 OPP，靠内核取整） | 一律经 `pick_opp` 在 `scaling_available_frequencies` 中选不超过目标值的**最高真实 OPP**，且只降不升 |
 | **分应用规则** | 只对游戏名单里的包生效；给普通应用写进 `perapp_powermode.txt` 的规则实际不会触发；默认规则 `*` 不参与前台调度 | **任意前台应用**的规则都生效；去掉无效的 `*` 概念，优先级清晰：熄屏规则 > 分应用规则 > 游戏默认（极速）> 自动/手动 |
 | **配置存放** | `/sdcard/Android/yc/uperf`（普通存储目录）+ JSON 作为切档门禁 | 全部在 `/data/adb/liuguang_perf/conf`（root-only，0600），原子写入 + 规则 `.bak`，单一数据源；`/sdcard` 只用于导出 / 导入备份 |
-| **依赖与体积** | 自带 aarch64 busybox（约 2 MB）、脚本用到 awk、安装器强制 arm64；线程调度需另刷带 AppOptR 二进制的独立线程模块 | **纯 Android sh + toybox**（不用 awk），不携带任何二进制，安装器不再限制 arm64；刷入包约 174 KB（含两张 Q 版纳西妲插画）。线程调度用设备自带的 `taskset` 实现，屏幕超频用系统 `settings` / `service` 实现，均无原生依赖 |
+| **依赖与体积** | 自带 aarch64 busybox（约 2 MB）、脚本用到 awk、安装器强制 arm64；线程调度需另刷带 AppOptR 二进制的独立线程模块 | **纯 Android sh + toybox**（不用 awk），不携带任何二进制，安装器不再限制 arm64；刷入包约 177 KB（含两张 Q 版纳西妲插画）。线程调度用设备自带的 `taskset` 实现，屏幕超频用系统 `settings` / `service` 实现，均无原生依赖 |
 | **SoC 匹配** | 约 200 行属性名映射 + 拓扑复核；部分配置因字段缺失被跳过 | 112 个平台的**拓扑指纹**（簇核数 + 最高频，8% 容差）+ 83 条属性别名提示，属性伪装也能选对表；113 份配置里 112 份可用（仅 `template` 按设计跳过）。**骁龙 8 Gen 3 及以上**运行期自动探测 cpufreq policy：布局一致走策略表，布局不同（for Galaxy 合并簇 / 屏蔽核）自动转自适应折算，频点偏差 >2% 等比校正 |
 | **自动调频** | 亮屏默认性能档；负载 ≥70%×2 拍升极速；≥88℃ 模式封顶性能、≥95℃ 降均衡（再叠加温控闸门，等于双重降档）；阈值写死 | 三阈值（轻载回落 / 升性能 / 升极速）+ 6 个可调参数；温度只由温控闸门统一处理，不双重降档；轻载可回落「均衡」省电；提供「轻载持续拍数」防抖 |
 | **日志** | 多个分散日志文件 | 统一 `logs/control.log`（时间 / 级别 / 标签 / 内容，360 行环形），引擎、CPU、GPU、控制端、WebUI 写同一份，可在诊断页查看与清空 |
-| **测试** | 自研 shell / core 测试 | 320 项离线 shell 回归（bash、dash 均通过）+ 80 项 `core.js` node 单测 + 构建门禁；夹具伪造 `/sys`、`/proc`、`/dev` 与 `getprop/dumpsys/pm/settings/service/taskset/pidof`，不需要真机或 root |
+| **测试** | 自研 shell / core 测试 | 370 项离线 shell 回归（bash、dash 均通过）+ 81 项 `core.js` node 单测 + 构建门禁；夹具伪造 `/sys`、`/proc`、`/dev` 与 `getprop/dumpsys/pm/settings/service/taskset/pidof`，不需要真机或 root |
 
 ## 3. 新增功能（参考模块没有或做得更完整）
 
@@ -57,6 +57,7 @@
 - **引擎看门狗**：`service.sh` 兼任监督者，`engine.sh loop` 意外退出 2 秒内自动拉起；模块被停用 / 卸载时退出循环并还原频率。
 - **配置备份 / 导入**：固定路径 `/sdcard/Download/liuguang_perf_backup.conf`，文本格式可读可改；导入逐项校验，非法备份整份拒绝且不改动现有配置。
 - **OPLUS CFB 厂商限频兼容**：针对一加 / OPPO / realme 部分骁龙 8 Elite 机型（如 OnePlus 13 / CPH2653）内核模块 `cpufreq_bouncing`（CFB）通过 `freq_qos` 压频导致 root 写 `scaling_max_freq` 回读不变、日志报「标准节点与 PPM 均被拒」的问题：检测到 `/sys/module/cpufreq_bouncing/parameters/enable` 时，调度期间临时写入 `enable=0`，并每拍看护（系统亮屏 / 唤醒会重新启用 CFB，引擎自动重关并强制重写当前上限）；暂停调度、卸载、关闭「厂商限频兼容」开关或导入为关闭时恢复首次接管前的原值。调校页仅在检测到 CFB 节点时显示对应卡片。
+- **小米 HyperOS 限频兼容**：针对 Redmi / 小米 HyperOS 的 migt（mi_game 狂暴引擎）与 FEAS perfmgr 通过 `freq_qos` 压低 `scaling_max_freq` 回读的问题：平时不改动系统参数，仅当策略写入出现失败且检测到相关节点时，才临时把已知限频参数置为中性值并整轮重试；引擎每拍看护，暂停 / 卸载 / 关闭开关时按原值恢复。诊断日志现在会直接写出「实际回读 X，疑似被厂商限频 / QoS 压住」或「写节点失败（权限 / 只读）」。调校页仅在检测到相关节点时显示对应卡片。
 - **骁龙 8 Gen 3 及以上自动识别策略**：覆盖骁龙 8 Gen 3 / 8s Gen 3 / 8 Elite / 8 Gen 5 / 8 Elite Gen 5 / 8 Elite Gen 6 / 8 Elite Extreme Gen 6（新增 SM8850、SM8845 配置，并修正 8 Elite 系列按簇核数分配 CPU 的映射）。开机与每次策略应用自动探测运行期 cpufreq policy（兼容 `policy*` 与旧内核 `cpuN/cpufreq`），簇布局与平台配置一致时逐簇走策略表；布局不同时按模型各档平均比例 × 真实最高频点自适应折算；真实最高频与模型典型频偏差超过 2%（如 for Galaxy 超频版）时等比放大/缩小该簇上限；拓扑在系统更新后变化会自动重新识别，也可在诊断页一键「重新识别策略并应用」。
 - **温度墙调整**：性能系（性能 / 极速 / 狂暴）的温控触发温度不再写死——开启自定义温度墙后可分别调整 L1–L4 四档（30–110℃、递增且相邻至少差 2℃），保留 3℃ 回差与降温三拍确认；均衡 / 省电仍用内置阈值；支持一键恢复默认 84/88/92/95℃。
 - **线程调度（`threads.sh`）**：对前台游戏 / 性能向规则应用的关键线程设置 CPU 亲和性（`taskset`）：渲染线程（`RenderThread*` / `UnityGfxDevice*` / `RHIThread*` / `GLThread*` / `GPUThread*` / `VulkanThread*`）与主逻辑线程（`UnityMain*` / `GameThread*`）按「智能 / 激进」两档绑定到性能簇或最高频簇；退出前台、熄屏、关闭开关或暂停调度时恢复原始亲和性。默认关闭，无 `taskset` 自动停用。
@@ -113,6 +114,24 @@
 - **说明**：CFB 不是温控（Android 热控 / 高通 LMH 仍在），但关闭后持续高负载时芯片结温会更高；`sdm8elite` 策略表的性能 / 极速 / 狂暴上限与温控闸门仍照常生效。诊断页新增「厂商限频兼容」项，显示当前 `enable` 与原值；`status` 新增 `cfb_unlock`、`cfb_present`、`cfb_state`。
 - **边界**：只处理 OPLUS 的 `cpufreq_bouncing`，不触碰 `oplus_bsp_task_overload` 对应用线程 `uclamp.max` 的调度限制；若你的机型没有 CFB 节点，本功能自动不启用、不显示。
 
+### 小米 HyperOS 限频组件兼容（`mi_unlock`，默认开启）
+
+- **问题现象**：Redmi K90（HyperOS 3 / 骁龙 8 Elite）等小米机型上，刷入 v1.3.0 / v1.3.1 后日志反复出现「簇 N 写上限失败：标准节点与 PPM 均被拒」。v1.3.1 的 CFB 节点只存在于一加 / OPPO 机型，小米机型上没有该节点，需要处理小米自己的限频组件。
+- **原因**：小米 `migt`（SM8750 上位于 `/sys/module/mi_game/parameters` 的狂暴引擎）与 `FEAS perfmgr` 都通过 `freq_qos` 给 CPU 加 max 约束；cpufreq 取所有约束的最小值，因此 root 写 `scaling_max_freq` 成功后会被压回更低值，回读校验失败。`migt` 的 boost / ceiling 还可能在游戏场景被系统重新写入。
+- **延迟接管**：正常写入成功时**完全不修改**任何小米节点；只有 `cpu_policy.sh apply` 出现簇写入失败（`aa_fail > 0`），并且检测到 `/sys/module/migt/parameters`、`/sys/module/mi_game/parameters`、`/proc/sys/glk` 或 `/sys/module/perfmgr/parameters/perfmgr_enable` 任一存在时，`mi_prepare` 才保存原值到 `state/mi_orig.tsv` 并置中性值：`migt_freq` 清零、`migt_ceiling_freq` 抬到 `2147483647`（不设 ceiling）、`glk_disable=1`、`glk_fbreak_enable=0`、`glk_freq_limit_start=0`、`glk_freq_limit_walt=0`、`/proc/sys/glk/game_maxfreq_limit` 清零、`perfmgr_enable=0`，随后整轮重试一次策略写入。`perfmgr_enable` 从 1 改 0 后等待 0.2 秒让 FEAS 的 QoS 请求释放。
+- **看护**：接管过一次后写入 `state/mi_active`，`engine.sh tick` 每拍调用 `mi_guard`，发现系统把 `perfmgr_enable` / `migt_freq` 等重新打开时立刻再关并强制重写当前模式上限；`cpu_policy.sh apply` 在已接管时先确认参数再应用。
+- **恢复**：暂停调度、恢复开机频率、模块停用、卸载、`control.sh set mi_unlock off`（或调校页「小米限频兼容」开关）或导入为 off 时，`mi_restore` 按 `state/mi_orig.tsv` 写回首次接管前的原值并清理状态；备份 / 导入包含 `mi_unlock`。诊断页新增「小米限频兼容」项，`status` 新增 `mi_unlock`、`mi_present`、`mi_migt`、`mi_perfmgr`、`mi_pf_state`、`mi_active`，`device` 新增「小米限频」行。
+- **失败诊断增强**：`node_write` 现在记录失败类型与回读值，日志会写明「写后回读 2400000，疑似被厂商限频 / QoS 压住」「写节点失败（权限 / 只读），回读 …」「节点不存在 / 节点是符号链接」。如果 v1.3.2 仍失败，请把诊断页与运行日志截图发来，并附上这些回读值；如果小米在你的 K90 系统版本上用了不同节点名，可据此继续适配。
+- **安全边界**：只处理 migt / mi_game / glk / FEAS perfmgr 的上述频率参数，不触碰温控（`mi_thermald` / 高通 LMH 仍在）、不降压、不写死频点；没有写入冲突的小米设备不会被改动；关闭兼容可完全恢复原值。**注意：目前没有 Redmi K90 真机实测，这是基于 HyperOS 3 限频机制与小米 15（同 SM8750）闭源模块行为做的兼容实现。**
+
+### Redmi K90 性能与温度平衡建议（骁龙 8 Elite）
+
+1. 先确认 v1.3.2 诊断页「小米限频兼容」显示已接管或正常，运行日志不再出现「没有可写的 cpufreq 节点」，否则下面的频率上限不会真正生效。
+2. 日常 / 长时间游戏用「性能」档（本模块 `sdm8elite` 约 2.50 / 3.05GHz），重载需要爆发时再切「极速」（约 3.06 / 3.75GHz）；避免长时间停在「狂暴」（满频 3.53 / 4.32GHz），它是发热与掉电最大的档位。
+3. 开启「温控闸门」与「自定义温度墙」，把性能系阈值设为 **72 / 76 / 80 / 84℃**（默认 84/88/92/95℃ 对“不过热”偏高）；引擎读的是 CPU / SoC 结温（通常比机身表面高 10–20℃），结温 80℃ 左右机身一般只是温热。
+4. 自动调频参数建议：升极速阈值 `load_hi` 调到 90（避免轻易上 3.06 / 3.75GHz）、升性能 `load_mid` 40–50、轻载回落 25、轻载拍数 6、启动爆发 `burst_sec` 0–3 秒（默认 8 秒，切游戏时短时会高一档）；重载游戏可在应用页把游戏单独绑「性能」，替代默认游戏「极速」。
+5. 保持「屏幕超频」关闭（减少整机功耗），尽量不要边充边玩；HyperOS 的机身 / 皮温温控与芯片结温不是同一个读数，别只凭手感判断。
+
 ### 温度墙调整（自定义性能系阈值）
 
 - 开关：`conf/tempwall`（`on|off`，默认 `off`）；数值：`conf/tempwall.conf` 的 `l1`–`l4`（默认 84 / 88 / 92 / 95℃）。
@@ -145,7 +164,7 @@
 
 ## 5. 安装与使用
 
-1. 在管理器里刷入 `dist/liuguang-perf-v1.3.1-202701015.zip`；重启。
+1. 在管理器里刷入 `dist/liuguang-perf-v1.3.2-202701016.zip`；重启。
 2. KernelSU / APatch：模块页 → 流光 · 性能调度 → 打开 WebUI；Magisk：用 KsuWebUIStandalone 等工具打开 `/data/adb/modules/liuguang_perf/webroot/index.html`。
 3. 首次进入建议先看「诊断」页：确认「SoC 与 CPU 策略」卡片显示的平台、应用方式（策略表 / 自适应折算）与识别到的 policy 数量，以及节点可写、引擎心跳正常；换机或系统更新后可点「重新识别策略并应用」。
 4. 升级会保留 `conf/` 下所有用户配置；卸载脚本会停引擎、还原开机频率，并把分应用规则与自定义游戏名单备份到 `/sdcard/Download/liuguang_perf_*.bak`。
@@ -169,6 +188,7 @@ sh $S engine on
 sh $S diag
 sh $S redetect                 # 重新识别 SoC / cpufreq policy 并立即应用当前策略
 sh $S set cfb_unlock off         # 关闭 OPLUS CFB 厂商限频兼容（恢复系统原值；默认 on）
+sh $S set mi_unlock off          # 关闭小米 migt / FEAS 限频兼容（恢复系统原值；默认 on）
 sh $S logs 50
 sh $S backup && sh $S import
 # 线程调度
@@ -215,8 +235,8 @@ liuguang-perf/
 ├── data/soc/*.json            113 份 SoC 功耗模型源数据（Apache-2.0；含 SM8850 / SM8845 规格折算配置）
 ├── tools/gen_profiles.py      生成策略表与拓扑索引（含单调性、上限自检）
 ├── tools/build.py             构建 + 门禁校验 + 打包模块包 / 源码包
-├── tests/shell/run-tests.sh   320 项离线行为回归（bash / dash / busybox sh）
-├── tests/core.test.cjs        80 项 WebUI 协议与解析单测
+├── tests/shell/run-tests.sh   370 项离线行为回归（bash / dash / busybox sh）
+├── tests/core.test.cjs        81 项 WebUI 协议与解析单测
 ├── docs/screenshots/          WebUI 截图（深色 / 浅色 / 五个页面）
 ├── CHANGELOG.md / NOTICE / LICENSE
 └── dist/                      构建产物（本地生成）
@@ -226,9 +246,9 @@ liuguang-perf/
 
 ```sh
 python tools/gen_profiles.py      # 由 data/soc 重新生成 soc_profiles.tsv / soc_index.tsv
-python tools/build.py             # 生成 + 校验 + 打包 dist/liuguang-perf-v1.3.1-202701015.zip 与源码包
-node tests/core.test.cjs          # 80 项 core.js 单测
-bash tests/shell/run-tests.sh     # 320 项 shell 回归（dash / busybox sh 同样可跑）
+python tools/build.py             # 生成 + 校验 + 打包 dist/liuguang-perf-v1.3.2-202701016.zip 与源码包
+node tests/core.test.cjs          # 81 项 core.js 单测
+bash tests/shell/run-tests.sh     # 370 项 shell 回归（dash / busybox sh 同样可跑）
 ```
 
 `tests/shell/run-tests.sh` 用 `LG_MODDIR / LG_RUNTIME / LG_SYSFS / LG_PROC / LG_DEV / LG_SDCARD / LG_NOW` 把模块重定向到临时夹具，覆盖：
@@ -242,6 +262,7 @@ bash tests/shell/run-tests.sh     # 320 项 shell 回归（dash / busybox sh 同
 - 屏幕超频：面板档位解析（`dumpsys display` 的 `fps=` 多值 + fb modes）、默认状态、`auto` 写 peak/min、自定义 144 Hz 标记超频、关闭 pin 还原下限、SF backdoor 调用与状态、非法值拒绝、熄屏→亮屏边沿 `ensure` 补写、关闭 / restore 还原首次接管前原值、含新配置的备份导入与非法备份整体拒绝；
 - 温度墙：默认内置阈值、四档范围（30–110℃）与相邻 ≥2℃ 校验、非法值拒绝且不改配置、`reset`、自定义 70/74/78/82℃ 下性能档逐级触发 L1–L4（90/80/70/55%）与 3℃ 回差三拍回落、均衡档 83℃ 仍只按内置阈值到 L3、备份导入与非法备份拒绝；
 - OPLUS CFB 厂商限频兼容：检测到 `cpufreq_bouncing/parameters/enable` 时 apply 自动关闭并记录原值、status / diag / device 字段、引擎亮屏重启用后看护重关并强制重写上限、`set cfb_unlock off` 恢复原值、暂停调度还原 CFB 原值并清理状态、备份 / 导入 `cfb_unlock`；
+- 小米 HyperOS 限频兼容：检测 `migt` / `mi_game` / `glk` / `perfmgr` 节点；正常写入不接管；人为使 `scaling_max_freq` 写入失败后验证 `mi_prepare` 接管全部参数、原值落盘、日志写回读原因、status / diag / device 字段；恢复节点后重试成功；引擎看护重关被系统重新打开的 perfmgr / migt 并重写上限；`set mi_unlock off` 与暂停调度恢复原值并清理状态；备份 / 导入 `mi_unlock`；
 - 骁龙 8 Gen 3+ 自动识别策略：8 Elite（SM8750）/ 8 Elite Gen 5（SM8850）/ 8 Gen 5（SM8845）拓扑与别名识别及五档上限；for Galaxy 3 簇（2+5+1）合并布局自动转自适应按 74/35/30/88% 折算与 `redetect`；8 Elite for Galaxy 4.47GHz 频点等比校正；拓扑变化后 apply 自动改识别 sdm8e5 并应用；旧内核 `cpuN/cpufreq` 回退探测写入；诊断页 CPU 策略项与 status 新字段。
 
 > **诚实说明**：当前没有连接真机 / root 设备，以上全部是离线夹具回归（bash 与 dash 均通过）与无头浏览器渲染检查；没有在真实手机上刷入实测。骁龙 8 Gen 3 / 8s Gen 3 使用 Uperf 整理模型，8 Elite 系列为推算配置，`sdm8g5` / `sdm8e5` 为公开规格折算模型，均可能存在机型差异；首次在真机使用请先打开「诊断」页确认「SoC 与 CPU 策略」卡片的平台、应用方式与 policy 数量，若识别错误或未匹配可点「重新识别策略并应用」并反馈 `ro.board.platform` / `ro.soc.model`。
@@ -270,6 +291,7 @@ bash tests/shell/run-tests.sh     # 320 项 shell 回归（dash / busybox sh 同
 - 线程调度只调整关键线程的 CPU 亲和性（`taskset`），不修改 nice / 调度类 / cgroup，也不包含 AppOptR 那样的原生 eBPF 线程引擎；部分反作弊游戏可能对绑核敏感，默认关闭，出现闪退或卡顿请关闭。
 - 屏幕超频通过系统 `settings`（`peak_refresh_rate` / `min_refresh_rate`）与可选的 SurfaceFlinger 1035 backdoor 实现，不修改 dtbo / 面板时序；目标超过面板实际支持档位时能否生效取决于内核与面板，模块只保证设置写入并回读校验、不保证硬件真能跑到该刷新率。
 - OPLUS CFB（`cpufreq_bouncing`）兼容只在节点存在且 `cfb_unlock=on` 时临时关闭厂商限频，并非温控；关闭后持续高负载结温会更高，模块的温控闸门与温度墙仍按设定压频，请勿把 L4 温度墙设得过高。本模块不处理 `oplus_bsp_task_overload` 的 `uclamp.max` 保护，也不修改 CFB 的 `config` 限频档位。
+- 小米限频兼容（`mi_unlock=on`）仅在检测到 migt / mi_game / glk / FEAS perfmgr 且策略写入失败时才延迟接管，不是温控；关闭这些限频参数后持续高负载结温会更高，务必配合温控闸门 / 温度墙使用。不同 HyperOS 版本的参数名可能不同（例如 `migt` 与 `mi_game` 目录、`migt_ceiling_freq` 的格式），若日志仍显示回读被压低，请反馈 `ls /sys/module/*/parameters` 与诊断页截图；本模块不修改小米温控服务（`mi_thermald` 等）与 GPU 调度。
 - 不提供 DDR / 总线上限；不与其它会写 CPU 上限、线程亲和性或刷新率设置的模块同时使用。
 - 自动调频阈值是通用取值，可在「调校」页按机型微调；极端场景请手动锁定模式。
 

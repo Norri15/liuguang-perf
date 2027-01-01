@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.3.2（2027-01-01，versionCode 202701016）
+
+针对 Redmi K90（HyperOS 3 / 骁龙 8 Elite）等小米机型上 `scaling_max_freq` 写入被厂商限频覆盖、日志报「标准节点与 PPM 均被拒」的问题，新增**小米 HyperOS 限频组件兼容**（migt / mi_game 狂暴引擎 + FEAS perfmgr），并增强写入失败诊断。
+
+### 小米 HyperOS 限频组件兼容（`mi_unlock`，默认开启）
+
+- **原因**：小米 / Redmi HyperOS 的 migt（mi_game 狂暴引擎）与 FEAS perfmgr 通过 `freq_qos` 设置 CPU max 约束；约束生效时 root 写 `scaling_max_freq` 后回读会被内核压到更低值。原 `node_write` 只报统一失败，无法区分权限拒绝与回读被压低；v1.3.1 的 OPLUS CFB 兼容针对 `cpufreq_bouncing`，没有该节点的小米机型不会触发。
+- **延迟接管**：常规写入成功时不改动任何小米节点；只有当一次策略应用出现簇写入失败（`aa_fail > 0`）且检测到 `/sys/module/migt/parameters`、`/sys/module/mi_game/parameters`、`/proc/sys/glk` 或 `/sys/module/perfmgr/parameters/perfmgr_enable` 时，`common.sh` 的 `mi_prepare` 才把原值保存到 `state/mi_orig.tsv`，并把 `migt_freq` 清零、`migt_ceiling_freq` 抬到 `2147483647`（无约束）、`glk_disable=1` / `glk_fbreak_enable=0` / `glk_freq_limit_start=0` / `glk_freq_limit_walt=0`、`/proc/sys/glk/game_maxfreq_limit` 清零、`perfmgr_enable=0`，随后整轮重试策略写入一次。
+- **看护**：`engine.sh tick` 对已接管状态（`state/mi_active`）调用 `mi_guard`，系统重新打开 perfmgr / migt 时自动重关并强制重写当前上限；`cpu_policy.sh apply` 在已接管时先确认参数再应用策略。
+- **恢复**：暂停调度 / 恢复开机频率 / 模块停用 / 卸载 / `set mi_unlock off` / 导入为 off 时，`mi_restore` 按 `state/mi_orig.tsv` 写回首次接管前原值并清理状态；备份 / 导入新增 `mi_unlock`。
+- **诊断增强**：`node_write` 记录 `NW_REASON` / `NW_READBACK`，失败日志区分「写后回读 X，疑似被厂商限频 / QoS 压住」「写节点失败（权限 / 只读）」「节点不存在 / 节点是符号链接」；`status` 新增 `mi_unlock` / `mi_present` / `mi_migt` / `mi_perfmgr` / `mi_pf_state` / `mi_active`，`diag` 新增「小米限频兼容」项，`device` 新增「小米限频」行；WebUI 调校页新增「小米限频兼容（狂暴引擎 / FEAS）」卡片（仅检测到相关节点时显示），含接管开关与状态说明。
+- **安全边界**：只处理上述已知限频参数，不触碰温控 / 降压 / 调度类；没有写入冲突的小米设备不会修改 FEAS；关闭兼容可还原全部参数。当前没有 Redmi K90 真机实测；更新后的日志会显示实际回读值，可据此继续适配。
+- **测试**：shell 回归 320 → **370 项**（新增第 11 节：小米节点检测、正常写入不接管、写失败触发接管并检查所有参数 / 原值 / 日志 / status / diag / device、恢复节点后重写、引擎看护重关并重写上限、关闭兼容恢复原值、暂停调度恢复原值、备份导入 `mi_unlock`），`core.js` 单测 80 → **81 项**；bash 与 dash 均通过，`shellcheck -S error` 无错。
+- **版本**：`module.prop` v1.3.2（versionCode 202701016），README 新增小米兼容章节与 Redmi K90 性能 / 温度平衡建议，`docs/screenshots/about.png` 更新为 v1.3.2。
+
 ## v1.3.1（2027-01-01，versionCode 202701015）
 
 修复 OnePlus 13 / OPLUS 骁龙 8 Elite 机型上 `scaling_max_freq` 写入被 `cpufreq_bouncing`（CFB）厂商限频覆盖、日志报「标准节点与 PPM 均被拒」的问题。

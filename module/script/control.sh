@@ -60,6 +60,7 @@ ensure_defaults() {
     [ -f "$CONF/manual_mode" ] || conf_set manual_mode performance
     [ -f "$CONF/screen_off_mode" ] || conf_set screen_off_mode powersave
     [ -f "$CONF/cfb_unlock" ] || conf_set cfb_unlock on
+    [ -f "$CONF/mi_unlock" ] || conf_set mi_unlock on
     if [ ! -f "$CONF/tunables.conf" ]; then
         tune_write_all "$(tune_default load_hi)" "$(tune_default load_mid)" "$(tune_default load_low)" \
             "$(tune_default idle_ticks)" "$(tune_default batt_low)" "$(tune_default burst_sec)"
@@ -223,6 +224,12 @@ EOF
     printf 'cfb_unlock\t%s\n' "$(conf_get cfb_unlock on)"
     printf 'cfb_present\t%s\n' "$(cfb_present && printf 1 || printf 0)"
     printf 'cfb_state\t%s\n' "$(cfb_read)"
+    printf 'mi_unlock\t%s\n' "$(conf_get mi_unlock on)"
+    printf 'mi_present\t%s\n' "$(mi_present && printf 1 || printf 0)"
+    printf 'mi_migt\t%s\n' "$(mi_migt_present && printf 1 || printf 0)"
+    printf 'mi_perfmgr\t%s\n' "$(mi_perfmgr_present && printf 1 || printf 0)"
+    printf 'mi_pf_state\t%s\n' "$(mi_perfmgr_present && mi_read_raw "$(mi_perfmgr_node)" || printf '')"
+    printf 'mi_active\t%s\n' "$(mi_active && printf 1 || printf 0)"
     printf 'display_oc\t%s\n' "$(conf_get display_oc off)"
     printf 'display_hz\t%s\n' "$(conf_get display_hz auto)"
     printf 'display_pin\t%s\n' "$(conf_get display_pin on)"
@@ -336,7 +343,7 @@ cmd_auto() {
 cmd_set() {
     cs_k=$1
     cs_v=$2
-    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
+    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock|mi_unlock) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
     case "$cs_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
     conf_set "$cs_k" "$cs_v" || fail "写入 $cs_k 失败"
     case "$cs_k" in
@@ -358,6 +365,11 @@ cmd_set() {
         cfb_unlock)
             if [ "$cs_v" = off ]; then
                 cfb_restore
+            fi
+            run_tick_quiet ;;
+        mi_unlock)
+            if [ "$cs_v" = off ]; then
+                mi_restore
             fi
             run_tick_quiet ;;
         *) run_tick_quiet ;;
@@ -771,6 +783,24 @@ EOF
             printf 'd\twarn\t厂商限频兼容\t检测到 OPLUS cpufreq_bouncing（CFB），但 cfb_unlock=off；scaling_max_freq 可能被厂商限频覆盖\n'
         fi
     fi
+    # 小米 HyperOS 限频组件兼容（migt / mi_game / FEAS perfmgr）
+    if mi_present; then
+        di_mi_comp=$(mi_component_text)
+        di_mi_pf= di_mi_pf_present=0
+        if mi_perfmgr_present; then
+            di_mi_pf=$(mi_read_raw "$(mi_perfmgr_node)")
+            di_mi_pf_present=1
+        fi
+        if ! flag_on mi_unlock; then
+            printf 'd\twarn\t小米限频兼容\t检测到 %s，但 mi_unlock=off；scaling_max_freq 可能被厂商限频覆盖\n' "$di_mi_comp"
+        elif mi_active; then
+            printf 'd\tok\t小米限频兼容\t检测到 %s，已临时接管限频（原值已保存，暂停 / 卸载 / 关闭开关时恢复）；perfmgr_enable=%s\n' "$di_mi_comp" "${di_mi_pf:-无节点}"
+        elif [ "$di_mi_pf_present" = 1 ] && [ "$di_mi_pf" != 0 ]; then
+            printf 'd\twarn\t小米限频兼容\t检测到 %s（perfmgr_enable=%s）；尚未触发接管，仅当 scaling_max_freq 写入失败 / 回读被压低时自动关闭并重试\n' "$di_mi_comp" "${di_mi_pf:-?}"
+        else
+            printf 'd\tok\t小米限频兼容\t检测到 %s；尚未触发接管，仅当 scaling_max_freq 写入失败 / 回读被压低时自动关闭并重试\n' "$di_mi_comp"
+        fi
+    fi
     # 热区
     di_tz=0; di_tzy=0
     for di_z in "$SYSFS"/class/thermal/thermal_zone*; do
@@ -904,6 +934,7 @@ cmd_backup() {
         printf 'tempwall_l3=%s\n' "$(tempwall_val l3)"
         printf 'tempwall_l4=%s\n' "$(tempwall_val l4)"
         printf 'cfb_unlock=%s\n' "$(conf_get cfb_unlock on)"
+        printf 'mi_unlock=%s\n' "$(conf_get mi_unlock on)"
         printf 'threads=%s\n' "$(conf_get threads off)"
         printf 'threads_strategy=%s\n' "$(conf_get threads_strategy smart)"
         printf 'display_oc=%s\n' "$(conf_get display_oc off)"
@@ -943,7 +974,7 @@ cmd_import() {
     ci_sec=
     ci_enabled= ci_auto= ci_burst= ci_bg= ci_tg= ci_manual= ci_screen=
     ci_threads= ci_tstrat= ci_doc= ci_dhz= ci_dpin= ci_dsf=
-    ci_tw= ci_twl1= ci_twl2= ci_twl3= ci_twl4= ci_cfb=
+    ci_tw= ci_twl1= ci_twl2= ci_twl3= ci_twl4= ci_cfb= ci_mi=
     ci_hi= ci_mid= ci_low= ci_idle= ci_batt= ci_burst_sec=
     ci_rules="$RUNTIME/.import.rules.$$"
     ci_custom="$RUNTIME/.import.custom.$$"
@@ -966,7 +997,7 @@ cmd_import() {
             flags)
                 ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
                 case "$ci_k" in
-                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock)
+                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock|mi_unlock)
                         case "$ci_v" in on|off) ;; *) fail "备份中的开关值无效：$ci_k=$ci_v" ;; esac ;;
                 esac
                 case "$ci_k" in
@@ -978,6 +1009,7 @@ cmd_import() {
                     threads) ci_threads=$ci_v ;;
                     tempwall) ci_tw=$ci_v ;;
                     cfb_unlock) ci_cfb=$ci_v ;;
+                    mi_unlock) ci_mi=$ci_v ;;
                     tempwall_l1|tempwall_l2|tempwall_l3|tempwall_l4)
                         valid_uint "$ci_v" && [ "$ci_v" -ge 30 ] && [ "$ci_v" -le 110 ] || fail "备份中的温度墙无效：$ci_k=$ci_v"
                         case "$ci_k" in
@@ -1068,7 +1100,9 @@ cmd_import() {
     [ -n "$ci_dsf" ] && conf_set display_sf "$ci_dsf"
     [ -n "$ci_tw" ] && conf_set tempwall "$ci_tw"
     [ -n "$ci_cfb" ] && conf_set cfb_unlock "$ci_cfb"
+    [ -n "$ci_mi" ] && conf_set mi_unlock "$ci_mi"
     if ! flag_on cfb_unlock; then cfb_restore; fi
+    if ! flag_on mi_unlock; then mi_restore; fi
     tempwall_write_all "$cur_tw1" "$cur_tw2" "$cur_tw3" "$cur_tw4" || :
     tune_write_all "$cur_hi" "$cur_mid" "$cur_low" "${ci_idle:-$(tune_get idle_ticks)}" \
         "${ci_batt:-$(tune_get batt_low)}" "${ci_burst_sec:-$(tune_get burst_sec)}"
@@ -1123,6 +1157,13 @@ cmd_device() {
     printf 'kv\tdevice\t应用策略\t%s\n' "$dv_stxt"
     if cfb_present; then
         printf 'kv\tdevice\t厂商限频\tcpufreq_bouncing（CFB）enable=%s，兼容开关 %s\n' "$(cfb_read)" "$(conf_get cfb_unlock on)"
+    fi
+    if mi_present; then
+        dv_mi_act=未接管
+        mi_active && dv_mi_act=已接管
+        dv_mi_pf=无节点
+        if mi_perfmgr_present; then dv_mi_pf=$(mi_read_raw "$(mi_perfmgr_node)"); fi
+        printf 'kv\tdevice\t小米限频\t%s，perfmgr_enable=%s，兼容开关 %s（%s）\n' "$(mi_component_text)" "${dv_mi_pf:-?}" "$(conf_get mi_unlock on)" "$dv_mi_act"
     fi
     printf 'kv\tdevice\t内存\t%s MB\n' "${dv_mem:-未知}"
     printf 'kv\tmodule\t版本\t%s\n' "$VERSION"

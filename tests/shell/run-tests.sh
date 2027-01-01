@@ -528,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.1"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.2"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -1055,6 +1055,123 @@ ck "导入前兼容开启已关 CFB" "0" "$(cat "$CFB")"
 ctrl import >/dev/null 2>&1
 ck_contains "导入恢复 cfb_unlock=off" "$(ctrl status)" "cfb_unlock${TAB}off"
 ck "导入关闭兼容后恢复 CFB 原值" "1" "$(cat "$CFB")"
+
+# =====================================================================
+# 11. 小米限频兼容（migt / mi_game 狂暴引擎 + FEAS perfmgr）
+# =====================================================================
+printf '== 11. 小米限频兼容 ==\n'
+fresh_init
+ck_contains "无小米节点时 status mi_present=0" "$(ctrl status)" "mi_present${TAB}0"
+ck_contains "无小米节点时 status mi_unlock=on" "$(ctrl status)" "mi_unlock${TAB}on"
+
+# 构造 Redmi K90 / HyperOS 类似节点：mi_game 参数 + /proc/sys/glk + FEAS perfmgr
+MI="$FX/sys/module/mi_game/parameters"
+mkdir -p "$MI" "$FX/sys/module/perfmgr/parameters" "$FX/proc/sys/glk"
+printf '0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0\n' > "$MI/migt_freq"
+printf '0:2000000 1:2000000 2:0 3:0 4:0 5:0 6:2500000 7:2500000\n' > "$MI/migt_ceiling_freq"
+printf '0\n' > "$MI/glk_disable"
+printf '1\n' > "$MI/glk_fbreak_enable"
+printf '1\n' > "$MI/glk_freq_limit_start"
+printf '1\n' > "$MI/glk_freq_limit_walt"
+printf '0\n' > "$FX/proc/sys/glk/glk_disable"
+printf '1\n' > "$FX/proc/sys/glk/freq_break_enable"
+printf '2400000 2400000 2400000\n' > "$FX/proc/sys/glk/game_maxfreq_limit"
+printf '1\n' > "$FX/sys/module/perfmgr/parameters/perfmgr_enable"
+ck_contains "status 检测到小米组件" "$(ctrl status)" "mi_present${TAB}1"
+ck_contains "status 检测到 mi_game" "$(ctrl status)" "mi_migt${TAB}1"
+ck_contains "status 检测到 perfmgr" "$(ctrl status)" "mi_perfmgr${TAB}1"
+ck_contains "status perfmgr_enable=1" "$(ctrl status)" "mi_pf_state${TAB}1"
+ck_contains "diag 小米限频待命" "$(ctrl diag)" "小米限频兼容${TAB}检测到 migt（狂暴引擎） + FEAS perfmgr"
+ck_contains "device 小米限频行" "$(ctrl device)" "kv${TAB}device${TAB}小米限频${TAB}migt（狂暴引擎） + FEAS perfmgr"
+ck_contains "diag 显示未接管前 perfmgr=1" "$(ctrl diag)" "perfmgr_enable=1"
+
+# 首次正常 apply 不触发接管：避免对没有限频冲突的小米设备无条件关闭 FEAS / 狂暴引擎
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "正常写入不触发小米接管" "0" "$([ -f "$WORK/rt/state/mi_active" ] && echo 1 || echo 0)"
+ck "正常写入保持 perfmgr_enable=1" "1" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "正常写入保持 migt_freq 原值" "0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+
+# 模拟 K90 写上限被厂商限频压住：把 policy7/scaling_max_freq 变成目录使写入必然失败
+P7="$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"
+printf '1\n' > "$FX/sys/module/perfmgr/parameters/perfmgr_enable"
+rm -f "$P7"; mkdir -p "$P7"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "写上限失败触发小米接管标记" "1" "$([ -f "$WORK/rt/state/mi_active" ] && echo 1 || echo 0)"
+ck "接管关闭 perfmgr_enable=0" "0" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "接管清零 migt_freq" "0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+ck "接管抬高 migt_ceiling_freq" "0:2147483647 1:2147483647 2:2147483647 3:2147483647 4:2147483647 5:2147483647 6:2147483647 7:2147483647" "$(cat "$MI/migt_ceiling_freq")"
+ck "接管 glk_disable=1" "1" "$(cat "$MI/glk_disable")"
+ck "接管 glk_fbreak_enable=0" "0" "$(cat "$MI/glk_fbreak_enable")"
+ck "接管 glk_freq_limit_start=0" "0" "$(cat "$MI/glk_freq_limit_start")"
+ck "接管 glk_freq_limit_walt=0" "0" "$(cat "$MI/glk_freq_limit_walt")"
+ck "接管 /proc glk_disable=1" "1" "$(cat "$FX/proc/sys/glk/glk_disable")"
+ck "接管 /proc game_maxfreq_limit 清零" "0 0 0" "$(cat "$FX/proc/sys/glk/game_maxfreq_limit")"
+ck_contains "日志记录小米限频接管" "$(ctrl logs 30)" "小米限频组件（migt / FEAS perfmgr）"
+ck_contains "status mi_active=1" "$(ctrl status)" "mi_active${TAB}1"
+ck_contains "diag 显示已接管" "$(ctrl diag)" "已临时接管限频"
+ck_contains "失败日志含回读原因" "$(ctrl logs 30)" "写节点失败（权限 / 只读）"
+
+# 恢复 policy7 为文件，再次 apply 应成功并按目标限制所有簇
+rmdir "$P7"; printf '3300000\n' > "$P7"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "恢复节点后 performance 写入成功" "1500000 2200000 2000000 2300000" "$(caps_now)"
+ck_contains "恢复后仍为已接管" "$(ctrl status)" "mi_active${TAB}1"
+
+# 系统重新启用 perfmgr + migt 参数并把上限重置为硬件峰值：引擎下一拍看护重关并重写当前模式
+printf '1\n' > "$FX/sys/module/perfmgr/parameters/perfmgr_enable"
+printf '0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0\n' > "$MI/migt_freq"
+printf '2270000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+printf '3150000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy2/scaling_max_freq"
+printf '2960000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy5/scaling_max_freq"
+printf '3300000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"
+tick_quiet
+ck "引擎看护重关 perfmgr" "0" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "引擎看护清零 migt_freq" "0:0 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+ck "引擎重写 performance 簇0" "1500000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "引擎重写 performance 簇3" "2300000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+
+# 关闭兼容开关：恢复首次接管前的原值并清理状态
+ctrl set mi_unlock off >/dev/null 2>&1
+ck "关闭兼容恢复 perfmgr_enable=1" "1" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "关闭兼容恢复 migt_freq 原值" "0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+ck "关闭兼容恢复 migt_ceiling_freq 原值" "0:2000000 1:2000000 2:0 3:0 4:0 5:0 6:2500000 7:2500000" "$(cat "$MI/migt_ceiling_freq")"
+ck "关闭兼容恢复 glk_disable 原值" "0" "$(cat "$MI/glk_disable")"
+ck "关闭兼容清理 mi_orig.tsv" "0" "$([ -f "$WORK/rt/state/mi_orig.tsv" ] && echo 1 || echo 0)"
+ck "关闭兼容清理 mi_active" "0" "$([ -f "$WORK/rt/state/mi_active" ] && echo 1 || echo 0)"
+ck_contains "status mi_unlock=off" "$(ctrl status)" "mi_unlock${TAB}off"
+ck_contains "diag 小米兼容关闭告警" "$(ctrl diag)" "mi_unlock=off"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "兼容关闭后 apply 不改 migt_freq" "0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+ctrl set mi_unlock on >/dev/null 2>&1
+
+# 暂停调度 / 恢复开机频率：再次接管后暂停，应恢复小米限频原值并清理状态
+rm -f "$P7"; mkdir -p "$P7"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+rmdir "$P7"; printf '3300000\n' > "$P7"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "暂停前已接管 perfmgr=0" "0" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ctrl engine off >/dev/null 2>&1
+ck "暂停调度恢复 perfmgr_enable=1" "1" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "暂停调度恢复 migt_freq 原值" "0:3500000 1:0 2:0 3:0 4:0 5:0 6:0 7:0" "$(cat "$MI/migt_freq")"
+ck "暂停调度清理 mi_orig.tsv" "0" "$([ -f "$WORK/rt/state/mi_orig.tsv" ] && echo 1 || echo 0)"
+
+# 备份 / 导入 mi_unlock
+fresh_init
+mkdir -p "$FX/sys/module/mi_game/parameters" "$FX/sys/module/perfmgr/parameters"
+printf '0:1000000 1:0\n' > "$FX/sys/module/mi_game/parameters/migt_freq"
+printf '1\n' > "$FX/sys/module/perfmgr/parameters/perfmgr_enable"
+ctrl set mi_unlock off >/dev/null 2>&1
+ctrl backup >/dev/null 2>&1
+ck_contains "备份含 mi_unlock=off" "$(cat "$WORK/sd/Download/liuguang_perf_backup.conf" 2>/dev/null)" "mi_unlock=off"
+ctrl set mi_unlock on >/dev/null 2>&1
+P0="$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+rm -f "$P0"; mkdir -p "$P0"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "导入前兼容开启已接管" "0" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ctrl import >/dev/null 2>&1
+ck_contains "导入恢复 mi_unlock=off" "$(ctrl status)" "mi_unlock${TAB}off"
+ck "导入关闭兼容恢复 perfmgr_enable=1" "1" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
+ck "导入关闭兼容恢复 migt_freq" "0:1000000 1:0" "$(cat "$FX/sys/module/mi_game/parameters/migt_freq")"
 
 # =====================================================================
 # 汇总
