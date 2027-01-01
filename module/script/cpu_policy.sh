@@ -334,7 +334,11 @@ do_apply() { # mode [thermal_pct]
         grep "^$aa_soc$TAB$aa_mode$TAB" "$TABLE" 2>/dev/null | cut -f3-6 > "$aa_rows"
     fi
     cpu_apply_strategy
-    # 小米 HyperOS：标准节点写失败且检测到 migt / mi_game / FEAS perfmgr 时，临时关闭厂商限频参数后整轮重试一次
+    if [ "$aa_fail" -gt 0 ]; then
+        aa_tms=$(mi_thermal_summary)
+        [ -n "$aa_tms" ] && cpu_log "注意：系统温控 cooling_device 正在限制 CPU（${aa_tms}），实际频率会取系统温控与本模块上限中较小值"
+    fi
+    # 小米 HyperOS：标准节点写失败且检测到 migt / mi_game / FEAS perfmgr / msm_performance 时，临时关闭厂商限频参数后整轮重试一次
     if [ "$aa_fail" -gt 0 ] && mi_present && flag_on mi_unlock; then
         cpu_log "上限写入失败（$(cpu_fail_why)），尝试接管小米限频组件（$(mi_component_text)）后重试"
         mi_prepare >/dev/null 2>&1

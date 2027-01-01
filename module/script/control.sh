@@ -817,6 +817,12 @@ EOF
     else
         printf 'd\twarn\t温度热区\t未匹配到 CPU/SoC 热区（共 %s 个），温控闸门可能不会触发\n' "$di_tzy"
     fi
+    di_tms=$(mi_thermal_summary)
+    if [ -n "$di_tms" ]; then
+        printf 'd\twarn\t系统温控\t检测到 CPU 温控 cooling_device 正在限频（%s）；内核温控与模块上限叠加，实际频率取更小值\n' "$di_tms"
+    else
+        printf 'd\tok\t系统温控\t未检测到活动的 CPU 温控 cooling_device\n'
+    fi
     # 电池
     if [ -r "$SYSFS/class/power_supply/battery/capacity" ]; then
         printf 'd\tok\t电池节点\t电量 / 状态节点可读，低电量守护可用\n'
@@ -914,6 +920,67 @@ cmd_logline() {
     case "$cll_tg" in ''|*[!a-z0-9_.-]*) fail "无效日志标签" ;; esac
     lg_log "$cll_lv" "$cll_tg" "$*"
     printf 'ok\tlogline\n'
+}
+
+# ---------- 导出日志（给用户反馈 / 排查用） ----------
+cmd_exportlog() {
+    mkdir -p "$SDCARD/Download" 2>/dev/null || fail "无法创建 $SDCARD/Download"
+    el_ts=$(date '+%Y%m%d_%H%M%S' 2>/dev/null)
+    [ -n "$el_ts" ] || el_ts=$(now_epoch)
+    el_f="$SDCARD/Download/liuguang_perf_log_${el_ts}.txt"
+    el_n=1
+    while [ -e "$el_f" ]; do
+        el_f="$SDCARD/Download/liuguang_perf_log_${el_ts}_${el_n}.txt"
+        el_n=$((el_n + 1))
+    done
+    {
+        printf '流光 · 性能调度 日志导出\n'
+        printf '生成时间：%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+        printf '模块版本：%s\n' "$VERSION"
+        printf 'SoC：%s（%s）\n\n' "$(conf_get soc __generic__)" "$(conf_get soc_source generic)"
+        printf '========== 运行日志（含历史环形缓冲） ==========\n'
+        if [ -f "$LOG" ]; then cat "$LOG" 2>/dev/null; else printf '(暂无日志)\n'; fi
+        printf '\n========== 诊断结果（原始 d/kv 行） ==========\n'
+        cmd_diag
+        printf '\n========== 状态（key<TAB>value） ==========\n'
+        cmd_status
+        printf '\n========== CPUFreq 快照 ==========\n'
+        for el_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
+            [ -d "$el_p" ] || continue
+            printf '%s\tcpus=%s hw=%s max=%s min=%s cur=%s gov=%s\n' "${el_p##*/}" \
+                "$(cat "$el_p/related_cpus" 2>/dev/null)" \
+                "$(cat "$el_p/cpuinfo_max_freq" 2>/dev/null)" \
+                "$(cat "$el_p/scaling_max_freq" 2>/dev/null)" \
+                "$(cat "$el_p/scaling_min_freq" 2>/dev/null)" \
+                "$(cat "$el_p/scaling_cur_freq" 2>/dev/null)" \
+                "$(cat "$el_p/scaling_governor" 2>/dev/null)"
+        done
+        printf '\n========== 相关模块 ==========\n'
+        ls "$SYSFS/module" 2>/dev/null | grep -Ei 'migt|mi_game|perfmgr|perf|boost|therm|cpufreq|msm|walt|sched|glk' || :
+        printf '\n========== 厂商限频参数 ==========\n'
+        for el_d in "$SYSFS"/module/perfmgr/parameters "$SYSFS"/module/migt/parameters \
+                    "$SYSFS"/module/mi_game/parameters "$SYSFS"/module/msm_performance/parameters \
+                    "$SYSFS"/module/cpu_boost/parameters "$PROC"/sys/glk "$PROC"/sys/migt; do
+            [ -d "$el_d" ] || continue
+            printf '\n-- %s --\n' "$el_d"
+            for el_p in "$el_d"/*; do
+                [ -f "$el_p" ] || continue
+                el_v=$(cat "$el_p" 2>/dev/null | tr '\r\n\t' '   ' | cut -c1-240)
+                printf '%s=%s\n' "${el_p##*/}" "$el_v"
+            done
+        done
+        printf '\n========== 温控 cooling_device ==========\n'
+        for el_c in "$SYSFS"/class/thermal/cooling_device*; do
+            [ -d "$el_c" ] || continue
+            printf '%s\ttype=%s cur=%s max=%s\n' "${el_c##*/}" \
+                "$(cat "$el_c/type" 2>/dev/null)" \
+                "$(cat "$el_c/cur_state" 2>/dev/null)" \
+                "$(cat "$el_c/max_state" 2>/dev/null)"
+        done
+    } > "$el_f" 2>/dev/null || fail "写入导出日志失败：$el_f"
+    chmod 0644 "$el_f" 2>/dev/null
+    lg_log info control "已导出日志与诊断到 $el_f"
+    printf 'ok\texportlog\t%s\n' "$el_f"
 }
 
 # ---------- 备份 / 导入 ----------
@@ -1200,6 +1267,7 @@ case "$1" in
     clearlog)
         : > "$LOG" 2>/dev/null
         printf 'ok\tclearlog\n' ;;
+    exportlog) cmd_exportlog ;;
     backup) cmd_backup ;;
     import) cmd_import ;;
     device) cmd_device ;;

@@ -44,7 +44,7 @@
     if (!Array.isArray(args)) throw new Error('参数格式无效');
     const base = 'sh ' + quote(CONTROL) + ' ';
     const fixed = ['status', 'snapshot', 'rules', 'games', 'installed', 'caps',
-      'tunables', 'diag', 'device', 'backup', 'import', 'clearlog', 'redetect'];
+      'tunables', 'diag', 'device', 'backup', 'import', 'clearlog', 'exportlog', 'redetect'];
     if (fixed.indexOf(action) !== -1) {
       if (args.length !== 0) throw new Error('该指令不接受参数');
       return base + action;

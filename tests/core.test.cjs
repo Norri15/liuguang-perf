@@ -35,6 +35,7 @@ ok('tempwall reset', () => assert.strictEqual(C.command('tempwall', ['reset']), 
 ok('set tempwall on', () => assert.strictEqual(C.command('set', ['tempwall', 'on']), "sh '" + C.CONTROL + "' set tempwall on"));
 ok('set cfb_unlock off', () => assert.strictEqual(C.command('set', ['cfb_unlock', 'off']), "sh '" + C.CONTROL + "' set cfb_unlock off"));
 ok('set mi_unlock off', () => assert.strictEqual(C.command('set', ['mi_unlock', 'off']), "sh '" + C.CONTROL + "' set mi_unlock off"));
+ok('exportlog 导出日志', () => assert.strictEqual(C.command('exportlog'), "sh '" + C.CONTROL + "' exportlog"));
 ok('redetect 重新识别策略', () => assert.strictEqual(C.command('redetect'), "sh '" + C.CONTROL + "' redetect"));
 ok('rule 写入', () => assert.strictEqual(C.command('rule', ['com.example.app', 'balance']),
   "sh '" + C.CONTROL + "' rule 'com.example.app' 'balance'"));

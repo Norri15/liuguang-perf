@@ -1,5 +1,28 @@
 # 更新日志
 
+## v1.3.3（2027-01-02，versionCode 202701017）
+
+针对 Redmi K90（HyperOS 3 / 骁龙 8 Elite，SM8750）在 v1.3.2 上 `fast` 仍被压回 1996800 / 1958400 kHz 的问题，重做小米 FEAS perfmgr 兼容策略并补齐 `msm_performance` 与系统温控诊断；同时新增**日志导出**功能。
+
+### 日志导出（`exportlog`）
+
+- **后端**：`control.sh` 新增 `cmd_exportlog` / `exportlog` 命令，在 `/sdcard/Download/liuguang_perf_log_<YYYYmmdd_HHMMSS>.txt` 生成完整报告（同秒重名自动加 `_1`、`_2` 后缀）：生成时间、模块版本、SoC、全部运行日志（360 行环形缓冲）、原始 `cmd_diag` 诊断行、`cmd_status` 状态字段、每个 cpufreq policy 的 `related_cpus / cpuinfo_max_freq / scaling_max_freq / scaling_min_freq / scaling_cur_freq / scaling_governor` 快照、含 `migt|mi_game|perfmgr|perf|boost|therm|cpufreq|msm|walt|sched|glk` 的模块列表、perfmgr / migt / mi_game / msm_performance / cpu_boost / `/proc/sys/glk` / `/proc/sys/migt` 参数目录完整 dump、全部 thermal cooling_device 的 `type / cur_state / max_state`；成功返回 `ok<TAB>exportlog<TAB>路径`。
+- **WebUI**：诊断页运行日志标题栏新增「导出」按钮（位于「清空」前）；`core.js` 固定命令白名单加入 `exportlog`；`app.js` 点击后调用后端并 toast 显示 `日志已导出：Download/<文件名>`；只读演示模式与其它操作一样禁止写入。
+- **用途**：真机仍出现回读被压时，直接导出这份 txt 即可同时看到是 perfmgr、migt、msm_performance 还是内核温控 cooling_device 在限频。
+
+### 小米 HyperOS 限频兼容增强（`mi_unlock`）
+
+- **FEAS perfmgr 新机制**：v1.3.2 把 `perfmgr_enable` 写成 0 会令 perfmgr 通知回调提前返回，已存在的 `freq_qos` max 上限被冻结在 1,996,800 / 1,958,400 kHz 附近，导致接管后仍永远回读失败。v1.3.3 改为：检测 perfmgr 参数目录（`/sys/module/perfmgr/parameters` 或 `/sys/module/*perfmgr*/parameters`）中的 `cpu*_offset`（如 `cpu5_offset` / `cpu7_offset`），接管时写 `9000000` 而**不再关闭 `perfmgr_enable`**；若 `state/mi_orig.tsv` 记录过旧版写入前的原值且当前 `perfmgr_enable` 不一致（例如 v1.3.2 留下的 0），先恢复为原值（通常 1），让 perfmgr 继续运行，在下一次界面帧更新时把 qos max clamp 到 `cpuinfo_max_freq`（等于无约束）；仍等待 0.2 秒并整轮重试。只有不存在任何 `cpu*_offset` 节点的老内核才回退到 `perfmgr_enable=0`。
+- **新增 `msm_performance`**：识别 `/sys/module/msm_performance/parameters/cpu_max_freq`（含通配目录），把 `0:1996800 4:1996800 7:1958400` 这类 `cpu:频率` 映射逐项改写为 `cpu:9999000` 并保存原值，恢复时写回；`mi_present` / `mi_component_text` / `status mi_present` / 诊断日志同步纳入。
+- **系统温控识别**：`common.sh` 新增 `mi_thermal_summary`，扫描 `/sys/class/thermal/cooling_device*` 中类型含 `cpu / cpufreq / core / soc` 且 `cur_state > 0` 的项；`cpu_policy.sh apply` 首次失败后记录「系统温控 cooling_device 正在限制 CPU（…）」日志，诊断页新增「系统温控」项（活动时 warn，否则 ok）。
+- **诊断**：`cmd_diag` 保留原有小米限频兼容项，并显示最新接管参数；`mi_component_text` 增加 `msm_performance`；WebUI 调校页「小米限频兼容」卡片说明更新为 offset / msm 新机制。`state/mi_orig.tsv` 仍统一保存全部接管前原值，关闭开关 / 暂停 / 卸载恢复。
+- **边界**：若实际限频来自内核温控 `cooling_device`，模块无法也不会绕过；若 v1.3.3 在你机器上仍显示回读被压，导出日志会给出 `cpu*_offset` 是否存在、perfmgr/migt 参数实际值、cooling_device 状态与完整模块列表，可据此继续定位。**当前没有 Redmi K90 真机实测，属于基于已发布日志与小米 15（同 SM8750）perfmgr 源码的修复。**
+
+### 测试与版本
+
+- shell 回归 370 → **400 项**（新增第 12 节：`exportlog` 返回值 / 文件存在 / 七段报告内容与版本 SoC 断言；活动 cooling_device 的 diag 与导出明细；FEAS offsets 接管、保持 `perfmgr_enable=1`、原值落盘、日志 / status / diag、关闭兼容还原；v1.3.2 旧状态恢复 `perfmgr_enable=1`；`msm_performance cpu_max_freq` 改写、原值保存与关闭还原），bash 与 dash 均通过；`core.js` 单测 81 → **82 项**（新增 `exportlog` 固定命令）；`python tools/build.py` 构建门禁通过；`shellcheck -S error` 无错。
+- 版本：`module.prop` v1.3.3（versionCode 202701017）；README / CHANGELOG 更新；重新生成 `docs/screenshots/about.png` 与 `docs/screenshots/tuning.png`。
+
 ## v1.3.2（2027-01-01，versionCode 202701016）
 
 针对 Redmi K90（HyperOS 3 / 骁龙 8 Elite）等小米机型上 `scaling_max_freq` 写入被厂商限频覆盖、日志报「标准节点与 PPM 均被拒」的问题，新增**小米 HyperOS 限频组件兼容**（migt / mi_game 狂暴引擎 + FEAS perfmgr），并增强写入失败诊断。

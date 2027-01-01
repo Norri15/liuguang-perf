@@ -528,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.2"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.3"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -1172,6 +1172,87 @@ ctrl import >/dev/null 2>&1
 ck_contains "导入恢复 mi_unlock=off" "$(ctrl status)" "mi_unlock${TAB}off"
 ck "导入关闭兼容恢复 perfmgr_enable=1" "1" "$(cat "$FX/sys/module/perfmgr/parameters/perfmgr_enable")"
 ck "导入关闭兼容恢复 migt_freq" "0:1000000 1:0" "$(cat "$FX/sys/module/mi_game/parameters/migt_freq")"
+
+# =====================================================================
+# 12. 日志导出 / 系统温控识别 / 小米 FEAS offset 与 msm_performance 兼容
+# =====================================================================
+printf '== 12. 日志导出与增强兼容 ==\n'
+fresh_init
+tick_quiet
+# 日志导出：包含运行日志、诊断、状态、CPUFreq 快照、厂商限频参数、温控 cooling_device
+EXP_OUT=$(ctrl exportlog 2>&1)
+EXP_PATH=${EXP_OUT#ok${TAB}exportlog${TAB}}
+ck "exportlog 返回 ok 与路径" "1" "$(printf '%s' "$EXP_OUT" | grep -q "^ok${TAB}exportlog${TAB}" && echo 1 || echo 0)"
+ck "exportlog 文件存在" "1" "$([ -s "$EXP_PATH" ] && echo 1 || echo 0)"
+EXP_TXT=$(cat "$EXP_PATH" 2>/dev/null)
+ck_contains "导出含运行日志段" "$EXP_TXT" "========== 运行日志"
+ck_contains "导出含诊断段" "$EXP_TXT" "========== 诊断结果"
+ck_contains "导出含状态段" "$EXP_TXT" "========== 状态"
+ck_contains "导出含 CPUFreq 快照" "$EXP_TXT" "========== CPUFreq 快照"
+ck_contains "导出含厂商限频参数段" "$EXP_TXT" "========== 厂商限频参数"
+ck_contains "导出含温控段" "$EXP_TXT" "========== 温控 cooling_device"
+ck_contains "导出含版本号" "$EXP_TXT" "模块版本：v1.3.3"
+ck_contains "导出含 SoC 行" "$EXP_TXT" "SoC：sdm8g3（topology）"
+ck_contains "status 含 mi_active" "$(ctrl status)" "mi_active${TAB}"
+
+# 系统温控 cooling_device 活动识别：diag 告警 + 导出中可见
+mkdir -p "$FX/sys/class/thermal/cooling_device0"
+printf 'thermal-cpufreq-0\n' > "$FX/sys/class/thermal/cooling_device0/type"
+printf '1\n' > "$FX/sys/class/thermal/cooling_device0/cur_state"
+printf '5\n' > "$FX/sys/class/thermal/cooling_device0/max_state"
+ck_contains "diag 检测到系统温控活动" "$(ctrl diag)" "系统温控${TAB}检测到 CPU 温控 cooling_device 正在限频（thermal-cpufreq-0=1/5）"
+EXP_PATH2=$(ctrl exportlog 2>&1)
+EXP_PATH2=${EXP_PATH2#ok${TAB}exportlog${TAB}}
+ck_contains "导出含温控 cooling_device 明细" "$(cat "$EXP_PATH2" 2>/dev/null)" "thermal-cpufreq-0"
+
+# 小米 FEAS perfmgr 新策略：有 cpu*_offset 时不再关闭 perfmgr_enable，而是抬高 offset 解除 qos 上限
+fresh_init
+PF="$FX/sys/module/perfmgr/parameters"
+mkdir -p "$PF"
+printf '1\n' > "$PF/perfmgr_enable"
+printf '0\n' > "$PF/cpu5_offset"
+printf '0\n' > "$PF/cpu7_offset"
+P0="$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+rm -f "$P0"; mkdir -p "$P0"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "FEAS offset：触发接管标记" "1" "$([ -f "$WORK/rt/state/mi_active" ] && echo 1 || echo 0)"
+ck "FEAS offset：perfmgr_enable 保持 1" "1" "$(cat "$PF/perfmgr_enable")"
+ck "FEAS offset：cpu5_offset=9000000" "9000000" "$(cat "$PF/cpu5_offset")"
+ck "FEAS offset：cpu7_offset=9000000" "9000000" "$(cat "$PF/cpu7_offset")"
+ck_contains "FEAS offset：日志记录接管" "$(ctrl logs 20)" "尝试接管小米限频组件"
+ck_contains "status 小米 perfmgr=1" "$(ctrl status)" "mi_perfmgr${TAB}1"
+ck_contains "diag 已接管" "$(ctrl diag)" "已临时接管限频"
+# 恢复原值
+ctrl set mi_unlock off >/dev/null 2>&1
+ck "FEAS offset：关闭兼容恢复 perfmgr_enable=1" "1" "$(cat "$PF/perfmgr_enable")"
+ck "FEAS offset：关闭兼容恢复 cpu5_offset=0" "0" "$(cat "$PF/cpu5_offset")"
+ck "FEAS offset：关闭兼容恢复 cpu7_offset=0" "0" "$(cat "$PF/cpu7_offset")"
+
+# 升级场景：v1.3.2 把 perfmgr_enable 写成了 0，v1.3.3 遇到 offset 节点应恢复原值并接管
+fresh_init
+mkdir -p "$PF"
+printf '0\n' > "$PF/perfmgr_enable"
+printf '0\n' > "$PF/cpu5_offset"
+printf '0\n' > "$PF/cpu7_offset"
+printf '%s\t1\n' "$PF/perfmgr_enable" > "$WORK/rt/state/mi_orig.tsv"
+rm -f "$P0"; mkdir -p "$P0"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "升级恢复：perfmgr_enable 从旧版 0 恢复为 1" "1" "$(cat "$PF/perfmgr_enable")"
+ck "升级恢复：cpu5_offset 设为 9000000" "9000000" "$(cat "$PF/cpu5_offset")"
+ck "升级恢复：cpu7_offset 设为 9000000" "9000000" "$(cat "$PF/cpu7_offset")"
+
+# msm_performance cpu_max_freq：识别并改写为 9999000 解除上限
+fresh_init
+MSM="$FX/sys/module/msm_performance/parameters"
+mkdir -p "$MSM"
+printf '0:1996800 4:1996800 7:1958400\n' > "$MSM/cpu_max_freq"
+ck_contains "status 检测到 msm_performance 组件" "$(ctrl device)" "msm_performance"
+rm -f "$P0"; mkdir -p "$P0"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "msm_performance：cpu_max_freq 全部抬到 9999000" "0:9999000 4:9999000 7:9999000" "$(cat "$MSM/cpu_max_freq")"
+ck_contains "msm_performance：原值已保存" "$(cat "$WORK/rt/state/mi_orig.tsv" 2>/dev/null)" "0:1996800 4:1996800 7:1958400"
+ctrl set mi_unlock off >/dev/null 2>&1
+ck "msm_performance：关闭兼容恢复原值" "0:1996800 4:1996800 7:1958400" "$(cat "$MSM/cpu_max_freq")"
 
 # =====================================================================
 # 汇总

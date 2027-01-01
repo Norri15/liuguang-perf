@@ -675,7 +675,27 @@ mi_migt_dir() {
         printf '%s' "$SYSFS/module/mi_game/parameters"
     fi
 }
-mi_perfmgr_node() { printf '%s' "$SYSFS/module/perfmgr/parameters/perfmgr_enable"; }
+mi_perfmgr_params_dir() {
+    if [ -d "$SYSFS/module/perfmgr/parameters" ]; then
+        printf '%s' "$SYSFS/module/perfmgr/parameters"
+        return 0
+    fi
+    for mpd_d in "$SYSFS"/module/*perfmgr*/parameters; do
+        [ -d "$mpd_d" ] && { printf '%s' "$mpd_d"; return 0; }
+    done
+    return 0
+}
+mi_perfmgr_node() {
+    mpd_p=$(mi_perfmgr_params_dir)
+    [ -n "$mpd_p" ] && printf '%s' "$mpd_p/perfmgr_enable"
+}
+mi_msm_node() {
+    for msm_p in "$SYSFS/module/msm_performance/parameters/cpu_max_freq" "$SYSFS"/module/*msm_performance*/parameters/cpu_max_freq; do
+        [ -e "$msm_p" ] && { printf '%s' "$msm_p"; return 0; }
+    done
+    return 0
+}
+mi_msm_present() { [ -n "$(mi_msm_node)" ]; }
 mi_glk_dir() { printf '%s' "$PROC/sys/glk"; }
 mi_migt_present() {
     [ -n "$(mi_migt_dir)" ] && return 0
@@ -684,8 +704,8 @@ mi_migt_present() {
     [ -e "$SYSFS/module/mi_game" ] && return 0
     return 1
 }
-mi_perfmgr_present() { [ -e "$(mi_perfmgr_node)" ]; }
-mi_present() { mi_migt_present || mi_perfmgr_present; }
+mi_perfmgr_present() { [ -n "$(mi_perfmgr_params_dir)" ]; }
+mi_present() { mi_migt_present || mi_perfmgr_present || mi_msm_present; }
 mi_state_file() { printf '%s/mi_orig.tsv' "$STATE"; }
 mi_active() { [ -f "$STATE/mi_active" ]; }
 
@@ -735,6 +755,51 @@ mi_zero_tokens() {
     [ -n "$mzt_out" ] || mzt_out=0
     printf '%s' "$mzt_out"
 }
+# msm_performance cpu_max_freq："0:1996800 4:1996800 7:1958400" -> 每项改为 9999000（解除上限）
+mi_high_map() {
+    case "$1" in
+        *:*)
+            mhm_out=
+            for mhm_t in $1; do
+                mhm_k=${mhm_t%%:*}
+                case "$mhm_k" in ''|*[!0-9]*) continue ;; esac
+                mhm_out="$mhm_out $mhm_k:9999000"
+            done
+            mhm_out=${mhm_out# }
+            [ -n "$mhm_out" ] && printf '%s' "$mhm_out" ;;
+    esac
+}
+
+# 读取之前保存的原值（没有则输出空）
+mi_orig_get() {
+    mog_f=$(mi_state_file)
+    [ -f "$mog_f" ] || return 0
+    while IFS="$TAB" read -r mog_p mog_v; do
+        if [ "$mog_p" = "$1" ]; then
+            printf '%s' "$mog_v"
+            return 0
+        fi
+    done < "$mog_f"
+}
+
+# 系统温控 cooling_device 是否正在限制 CPU（返回活动项摘要，空表示未检测到）
+mi_thermal_summary() {
+    mts_out=
+    for mts_d in "$SYSFS"/class/thermal/cooling_device*; do
+        [ -r "$mts_d/type" ] || continue
+        mts_t=$(cat "$mts_d/type" 2>/dev/null)
+        case "$mts_t" in
+            *cpu*|*CPU*|*cpufreq*|*CPUFREQ*|*core*|*CORE*|*soc*|*SOC*) ;;
+            *) continue ;;
+        esac
+        mts_s=$(cat "$mts_d/cur_state" 2>/dev/null)
+        case "$mts_s" in ''|*[!0-9]*) continue ;; esac
+        [ "$mts_s" -gt 0 ] 2>/dev/null || continue
+        mts_m=$(cat "$mts_d/max_state" 2>/dev/null)
+        mts_out="${mts_out:+$mts_out、}${mts_t}=${mts_s}${mts_m:+/$mts_m}"
+    done
+    printf '%s' "$mts_out"
+}
 
 mi_orig_save() { # path orig
     mi_f=$(mi_state_file)
@@ -756,7 +821,10 @@ mi_write_if_changed() { # path desired
     mwc_rv=$(mi_read_raw "$1")
     [ "$(mi_norm "$mwc_rv")" = "$(mi_norm "$2")" ] || return 0
     mi_changed=1
-    if [ "$1" = "$(mi_perfmgr_node)" ]; then mi_pf_changed=1; fi
+    mwc_pd=$(mi_perfmgr_params_dir)
+    if [ -n "$mwc_pd" ]; then
+        case "$1" in "$mwc_pd"/*) mi_pf_changed=1 ;; esac
+    fi
     return 0
 }
 
@@ -791,8 +859,34 @@ mi_prepare() {
             mi_write_if_changed "$mi_gd/game_maxfreq_limit" "$(mi_zero_tokens "$mi_c")"
         fi
     fi
-    if mi_perfmgr_present; then
-        mi_write_if_changed "$(mi_perfmgr_node)" 0
+    if mi_msm_present; then
+        mi_c=$(mi_read_raw "$(mi_msm_node)")
+        mi_want=$(mi_high_map "$mi_c")
+        [ -n "$mi_want" ] && mi_write_if_changed "$(mi_msm_node)" "$mi_want"
+    fi
+    mi_pd=$(mi_perfmgr_params_dir)
+    if [ -n "$mi_pd" ]; then
+        # FEAS perfmgr：不关闭 perfmgr_enable（关闭会冻结已存在的 freq_qos 上限），
+        # 改为把 cpu5_offset / cpu7_offset 抬高到 9000000，使下一次更新时 qos max 被
+        # clamp 到 cpuinfo_max_freq（等于无约束）。若旧版 v1.3.2 曾把 perfmgr_enable 写成 0，
+        # 这里恢复为接管前原值，让 perfmgr 继续运行以刷新 qos 请求。
+        mi_offs=0
+        for mi_op in "$mi_pd"/cpu*_offset; do
+            [ -e "$mi_op" ] || continue
+            mi_offs=1
+            mi_write_if_changed "$mi_op" 9000000
+        done
+        if [ "$mi_offs" = 1 ]; then
+            mi_pfn=$(mi_perfmgr_node)
+            if [ -n "$mi_pfn" ] && [ -e "$mi_pfn" ]; then
+                mi_po=$(mi_orig_get "$mi_pfn")
+                if [ -n "$mi_po" ] && [ "$(mi_norm "$(mi_read_raw "$mi_pfn")")" != "$(mi_norm "$mi_po")" ]; then
+                    mi_write_if_changed "$mi_pfn" "$mi_po"
+                fi
+            fi
+        else
+            mi_write_if_changed "$(mi_perfmgr_node)" 0
+        fi
         [ "$mi_pf_changed" = 1 ] && sleep 0.2 2>/dev/null
     fi
     if [ "$mi_changed" = 1 ]; then
@@ -837,6 +931,10 @@ mi_component_text() {
     if mi_perfmgr_present; then
         [ -n "$mi_ct" ] && mi_ct="$mi_ct + "
         mi_ct="${mi_ct}FEAS perfmgr"
+    fi
+    if mi_msm_present; then
+        [ -n "$mi_ct" ] && mi_ct="$mi_ct + "
+        mi_ct="${mi_ct}msm_performance"
     fi
     printf '%s' "$mi_ct"
 }

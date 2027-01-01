@@ -631,8 +631,8 @@
         + (miPf !== '' ? '（perfmgr_enable=' + miPf + '）' : '')
         + (miUnlock
           ? (miAct
-            ? '；已临时关闭限频参数并保存原值，调度期间由本模块每拍看护，暂停 / 卸载 / 关闭开关时恢复。'
-            : '；尚未触发接管，仅当 scaling_max_freq 写入失败或回读被压低时自动关闭并重试。')
+            ? '；已接管限频（migt 置中性值 / perfmgr 抬高 offset / msm_performance 放开上限）并保存原值，调度期间由本模块每拍看护，暂停 / 卸载 / 关闭开关时恢复。'
+            : '；尚未触发接管，仅当 scaling_max_freq 写入失败或回读被压低时自动接管并重试。')
           : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。');
     }
     var table = $('caps-table');
@@ -987,6 +987,20 @@
       });
     });
 
+    $('btn-exportlog').addEventListener('click', function () {
+      act(function () { return run('exportlog'); }, function (r) {
+        var out = (r && r.stdout) || '';
+        var lines = out.split('\n');
+        var p = '';
+        for (var i = 0; i < lines.length; i++) {
+          var parts = lines[i].split('\t');
+          if (parts[0] === 'ok' && parts[2]) p = parts[2];
+        }
+        var name = p ? p.split('/').pop() : '';
+        return name ? ('日志已导出：Download/' + name) : '日志已导出到 Download';
+      });
+    });
+
     $('btn-clearlog').addEventListener('click', function () {
       confirmDialog('清空运行日志？', '只清除 /data/adb/liuguang_perf/logs/control.log，不影响任何配置。').then(function (ok) {
         if (ok) act(function () { return run('clearlog'); }, '日志已清空');
@@ -1016,7 +1030,7 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.3.2', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
+      version: 'v1.3.3', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
       soc_strategy: 'table', soc_topology: '2:2270000:3:3150000:2:2960000:1:3300000:', policy_count: '4', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
@@ -1095,7 +1109,7 @@
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '应用策略', value: 'table（策略表）' },
       { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.3.2' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.3.3' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }
