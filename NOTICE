@@ -1,0 +1,32 @@
+流光 · 性能调度（liuguang_perf）
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+本项目遵循 Apache License 2.0（见 LICENSE）。本项目为独立实现，包含/参考的第三方内容如下：
+
+1. Uperf-Game-Turbo（Apache-2.0）
+   https://github.com/yinwanxi/Uperf-Game-Turbo
+   作者：Matt Yang / 吟惋兮
+   - data/soc/*.json：SoC 功耗模型数据（powerModel / cpumask / presets 功率墙字段），
+     仅作为构建期生成 CPU 策略表的数据源；本模块不包含、不启动 uperf 可执行文件。
+   - module/game.list：内置游戏包名基础数据的最初来源。
+
+2. nanhe_ovo-module（Apache-2.0）
+   https://github.com/nanhe-ovo/nanhe_ovo-module
+   - 本模块在开发前学习了其 v1.14.0 的架构与产品思路（表驱动 CPU 策略、五档模式、
+     分应用规则、温控闸门、GPU 窗口、本地 WebUI 等）。
+   - data/soc/*.json 的整理版本与 module/game.list 的核对补充清单取自该仓库。
+   - 本项目未复制其 shell / JavaScript / CSS / HTML 代码；脚本、数据格式、WebUI、
+     构建与测试均为重新编写。
+
+3. 纳西妲主题插画（AI 生成同人素材）
+   - module/webroot/img/nahida.png、module/webroot/img/nahida-avatar.png
+     为 AI 生成的 Q 版纳西妲插画（豆包图像生成），用于本模块 WebUI 的吉祥物与头像。
+   - 纳西妲（Nahida）是米哈游《原神》中的角色；角色及其相关设定、标识的权利归米哈游
+     所有。本模块与米哈游无隶属或官方关系，插画仅作非商业主题装饰使用，不构成
+     对原作的官方授权声明。如权利人提出异议，可移除这两张图片并恢复纯 CSS 配色。
+
+4. 数据与许可说明
+   - 上述第三方数据仍受各自原始许可（Apache-2.0）约束，其版权归原作者所有。
+   - 本项目的代码与文档以 Apache-2.0 发布；详见 LICENSE。
+
+本项目与 Uperf-Game-Turbo、nanhe_ovo-module、米哈游及小米 / Miuix 无隶属或官方关系。

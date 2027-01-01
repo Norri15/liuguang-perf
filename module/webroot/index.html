@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>流光 · 性能调度 · 纳西妲</title>
+  <link rel="icon" type="image/png" href="img/nahida-avatar.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="core.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="#overview" aria-label="流光 · 纳西妲 · 性能调度 总览">
+        <span class="brand-orb" aria-hidden="true"><img src="img/nahida-avatar.png" alt=""></span>
+        <span class="brand-text">流光<small>纳西妲 · 性能调度</small></span>
+      </a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色 / 深色主题" title="切换主题">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z"/><path d="M17.5 4.5v3M16 6h3"/></svg>
+      </button>
+    </header>
+
+    <div id="conn" class="conn" role="status" hidden>
+      <span class="conn-dot" aria-hidden="true"></span>
+      <span id="conn-text"></span>
+      <button id="conn-retry" class="link-btn" type="button">重试</button>
+    </div>
+
+    <div class="page-head">
+      <div>
+        <p class="eyebrow" id="page-eyebrow">OVERVIEW</p>
+        <h1 id="page-title">设备总览</h1>
+      </div>
+      <button id="refresh" class="icon-btn" type="button" aria-label="刷新当前页面" title="刷新">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.3L20 15.5"/><path d="M20 20v-4.5h-4.5"/></svg>
+      </button>
+    </div>
+
+    <main>
+      <!-- ===================== 总览 ===================== -->
+      <section id="page-overview" class="page" data-page="overview" aria-label="设备总览">
+        <article class="hero card">
+          <div class="hero-main">
+            <div class="hero-label"><span class="pulse-dot" aria-hidden="true"></span><span>当前模式</span></div>
+            <h2 id="hero-mode" data-mode="performance">性能</h2>
+            <p id="hero-desc" class="hero-desc">日常默认档，足够从容顺滑</p>
+            <div class="chips">
+              <span class="chip" id="chip-daemon">读取中</span>
+              <span class="chip" id="chip-mode-type">—</span>
+              <span class="chip" id="chip-fg">前台 —</span>
+              <span class="chip" id="chip-screen">—</span>
+            </div>
+          </div>
+          <div class="gauge" aria-label="CPU 负载百分比">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <defs>
+                <linearGradient id="gauge-grad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#8ce07a"/><stop offset=".55" stop-color="#f3d27a"/><stop offset="1" stop-color="#5fe3c0"/>
+                </linearGradient>
+              </defs>
+              <circle class="gauge-track" cx="60" cy="60" r="50"/>
+              <circle id="gauge-arc" class="gauge-arc" cx="60" cy="60" r="50" stroke="url(#gauge-grad)"/>
+            </svg>
+            <div class="gauge-center"><strong id="gauge-val">0</strong><span>% 负载</span></div>
+          </div>
+          <svg class="hero-leaf" viewBox="0 0 100 100" aria-hidden="true">
+            <g fill="currentColor">
+              <path d="M50 50C38 32 40 10 50 3c10 7 12 29 0 47z"/>
+              <path d="M50 50C38 32 40 10 50 3c10 7 12 29 0 47z" transform="rotate(90 50 50)"/>
+              <path d="M50 50C38 32 40 10 50 3c10 7 12 29 0 47z" transform="rotate(180 50 50)"/>
+              <path d="M50 50C38 32 40 10 50 3c10 7 12 29 0 47z" transform="rotate(270 50 50)"/>
+              <circle cx="50" cy="50" r="5" opacity=".55"/>
+            </g>
+          </svg>
+        </article>
+
+        <article class="nahida-tip card" aria-label="纳西妲的小提示">
+          <div class="nahida-figure" aria-hidden="true"><img src="img/nahida.png" alt=""></div>
+          <div class="nahida-bubble">
+            <span class="tip-tag"><i aria-hidden="true"></i>纳西妲的小提示</span>
+            <p id="nahida-line">读取状态中……</p>
+          </div>
+        </article>
+
+        <div class="section-title"><h2>性能模式</h2><span>点选即手动锁定</span></div>
+        <div id="mode-grid" class="mode-grid" role="group" aria-label="性能模式"></div>
+        <p class="hint">手动选档会关闭「自动调频」并保持该档位；在下方重新打开自动调频即可恢复自动。各档 CPU 上限见「调校」页。</p>
+
+        <article class="card list-card" style="margin-top:14px">
+          <div class="switch-row">
+            <div><h3>调度服务</h3><p>关闭后停止守护进程并还原开机频率边界，重启后仍保持暂停。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="engine" aria-label="调度服务开关"><span></span></button>
+          </div>
+          <div class="switch-row">
+            <div><h3>自动调频</h3><p>亮屏非游戏：性能档起步，高负载升极速、轻载回落均衡；手动选档会关闭本开关。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="auto" aria-label="自动调频开关"><span></span></button>
+          </div>
+          <div class="switch-row">
+            <div><h3>启动爆发</h3><p>游戏或性能向规则应用切到前台时，短时间高一档（性能→极速、极速→狂暴），到期自动回落。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="burst" aria-label="启动爆发开关"><span></span></button>
+          </div>
+          <div class="switch-row">
+            <div><h3>低电量守护</h3><p>未充电且电量不高于阈值时压到省电档；显式分应用规则优先，充电时自动豁免。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="battery_guard" aria-label="低电量守护开关"><span></span></button>
+          </div>
+          <div class="switch-row">
+            <div><h3>温控闸门</h3><p>按温度分四档逐级收紧 CPU 上限（3℃ 回差、降温三拍确认），不关闭内核温控。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="thermal_guard" aria-label="温控闸门开关"><span></span></button>
+          </div>
+        </article>
+
+        <div class="section-title"><h2>实时状态</h2><span>每 2 秒刷新</span></div>
+        <div class="tiles">
+          <div class="tile"><span class="tile-label">SoC 温度</span><strong id="m-temp">—</strong><small id="m-temp-sub">CPU / SoC 热区</small></div>
+          <div class="tile"><span class="tile-label">电量</span><strong id="m-batt">—</strong><small id="m-batt-sub">—</small></div>
+          <div class="tile"><span class="tile-label">温控档位</span><strong id="m-level">—</strong><small id="m-level-sub">—</small></div>
+          <div class="tile"><span class="tile-label">前台应用</span><strong id="m-fg" class="fg">—</strong><small id="m-fg-sub">—</small></div>
+        </div>
+
+        <article class="card chart-card">
+          <div class="card-head"><h3>负载与温度</h3><div class="legend"><span class="dot load"></span>负载 %<span class="dot temp"></span>温度 ℃</div></div>
+          <canvas id="spark" class="spark" height="132" aria-label="最近一段时间的 CPU 负载与温度曲线"></canvas>
+          <p class="hint" id="chart-empty" hidden>暂无历史数据：引擎每 3 秒记录一拍，稍候即可看到曲线。</p>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h3>CPU 簇频率</h3><span class="pill" id="cluster-count">0 簇</span></div>
+          <div id="clusters" class="clusters"></div>
+        </article>
+      </section>
+
+      <!-- ===================== 应用 ===================== -->
+      <section id="page-apps" class="page" data-page="apps" aria-label="应用调度" hidden>
+        <article class="card">
+          <div class="card-head"><h3>熄屏规则</h3><span class="pill">连续 3 拍确认灭屏</span></div>
+          <p class="hint">确认熄屏后切到该模式，不区分应用；重新亮屏后恢复前台规则。</p>
+          <div class="select-wrap"><select id="screen-off" aria-label="熄屏规则"></select></div>
+        </article>
+
+        <div class="section-title"><h2>已绑定规则</h2><span id="rules-count">0 条</span></div>
+        <article class="card list-card">
+          <div id="rules-list" class="rows"></div>
+          <p class="empty" id="rules-empty">还没有分应用规则。可在下方游戏名单或已安装应用里为任意应用绑定模式；规则对普通应用同样生效。</p>
+        </article>
+
+        <div class="section-title">
+          <h2>应用名单</h2>
+          <div class="seg" role="tablist" aria-label="应用名单分类">
+            <button type="button" role="tab" data-apptab="games" id="tab-games" aria-selected="true">游戏</button>
+            <button type="button" role="tab" data-apptab="installed" id="tab-installed" aria-selected="false">已安装</button>
+          </div>
+        </div>
+
+        <label class="search"><span aria-hidden="true">⌕</span><input id="app-search" type="search" placeholder="搜索名称或包名" autocomplete="off" aria-label="搜索应用"></label>
+
+        <div id="panel-games" class="tab-panel">
+          <form id="add-game-form" class="card add-game">
+            <h3>手动添加游戏</h3>
+            <p class="hint">内置名单没有收录的游戏可在这里加入，按游戏默认（极速）调度，也可单独绑定模式。</p>
+            <div class="form-row">
+              <input id="game-pkg" type="text" placeholder="包名，如 com.example.game" autocomplete="off" spellcheck="false" maxlength="128" aria-label="游戏包名">
+              <input id="game-name" type="text" placeholder="显示名（可选）" autocomplete="off" maxlength="32" aria-label="显示名称">
+              <button class="btn primary" type="submit">添加</button>
+            </div>
+          </form>
+          <div id="games-list" class="rows card list-card"></div>
+          <p class="hint" id="games-count"></p>
+        </div>
+
+        <div id="panel-installed" class="tab-panel" hidden>
+          <div id="installed-list" class="rows card list-card"></div>
+          <p class="hint" id="installed-count"></p>
+        </div>
+      </section>
+
+      <!-- ===================== 调校 ===================== -->
+      <section id="page-tuning" class="page" data-page="tuning" aria-label="调校与策略" hidden>
+        <article class="card">
+          <div class="card-head"><h3>自动调频参数</h3><span class="pill">松手即保存</span></div>
+          <p class="hint">阈值约束：轻载回落 &lt; 升性能 ≤ 升极速。不合适的组合会被后端拒绝并还原。</p>
+          <div id="tuner-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h3>CPU 策略表</h3><span class="pill" id="caps-soc">—</span></div>
+          <p class="hint" id="caps-note"></p>
+          <div class="table-wrap"><table id="caps-table" class="caps-table"></table></div>
+        </article>
+
+        <article class="card danger-card">
+          <div class="card-head"><h3>恢复开机频率</h3></div>
+          <p class="hint">停止调度引擎并把各簇上下限写回本次开机第一次接管前的数值，同时暂停「调度服务」。</p>
+          <button id="btn-restore" class="btn danger" type="button">恢复开机频率并暂停</button>
+        </article>
+      </section>
+
+      <!-- ===================== 诊断 ===================== -->
+      <section id="page-diag" class="page" data-page="diag" aria-label="诊断与日志" hidden>
+        <div class="section-title"><h2>一键体检</h2><button id="btn-diag" class="btn ghost small" type="button">重新检测</button></div>
+        <article class="card list-card"><div id="diag-list" class="diag-list"></div></article>
+
+        <div class="section-title"><h2>配置备份</h2><span>Download/liuguang_perf_backup.conf</span></div>
+        <article class="card">
+          <p class="hint">备份包含开关、调参、全部分应用规则与自定义游戏名单；导入会整体覆盖这些配置（不影响日志）。</p>
+          <div class="btn-row">
+            <button id="btn-backup" class="btn ghost" type="button">导出备份</button>
+            <button id="btn-import" class="btn ghost" type="button">导入备份</button>
+          </div>
+        </article>
+
+        <div class="section-title">
+          <h2>运行日志</h2>
+          <div class="title-actions"><span class="pill" id="log-count">0 条</span><button id="btn-clearlog" class="btn ghost small" type="button">清空</button></div>
+        </div>
+        <article class="card list-card"><div id="log-list" class="log-list"></div></article>
+      </section>
+
+      <!-- ===================== 关于 ===================== -->
+      <section id="page-about" class="page" data-page="about" aria-label="关于" hidden>
+        <article class="card about-hero">
+          <span class="brand-orb big" aria-hidden="true"><img src="img/nahida-avatar.png" alt=""></span>
+          <div>
+            <h2>流光 · 性能调度</h2>
+            <p>快，但不过火。 · 纳西妲主题</p>
+            <div class="about-pills"><span class="pill" id="about-version">v-</span><span class="pill leaf-pill">净善宫绿金</span></div>
+          </div>
+        </article>
+
+        <div class="section-title"><h2>设备与模块</h2><span>只读采集</span></div>
+        <article class="card list-card"><dl id="device-info" class="kv"></dl></article>
+
+        <article class="card prose">
+          <h3>它是什么</h3>
+          <p>Magisk / KernelSU / APatch 通用的 Android 性能调度模块：构建期把 SoC 功耗模型折算成每簇五档上限表，运行期由单个决策引擎按前台应用、负载、温度、电量与充电状态统一决定 CPU 频率上限，并配合 GPU 窗口与本地 WebUI 面板。</p>
+          <h3>设计原则</h3>
+          <ul>
+            <li>只使用标准 cpufreq 节点与设备真实 OPP 表，标准节点被拒时走 MTK PPM 兜底；写失败如实记录。</li>
+            <li>不关闭温控、不升压、不写死频点，不修改 governor；上限只是“天花板”，低负载仍由厂商 DVFS 下调。</li>
+            <li>纯 Android sh + toybox 实现，不携带 busybox 或原生二进制，不限制设备架构；WebUI 纯本地、不联网。</li>
+          </ul>
+          <h3>数据与致谢</h3>
+          <p>SoC 功耗模型（data/soc）与内置游戏名单基础数据来自 <strong>Uperf-Game-Turbo</strong>（Apache-2.0）与 <strong>nanhe_ovo-module</strong>（Apache-2.0）的整理；本模块的脚本、WebUI、构建与测试均为独立实现，遵循 Apache-2.0。</p>
+          <h3>纳西妲主题</h3>
+          <p>WebUI 以草元素绿金、森林夜色与极光玻璃为基调，配有 Q 版纳西妲吉祥物与头像；图片全部随模块本地打包，不联网加载，支持深色与浅色两套配色。</p>
+          <h3>能力边界</h3>
+          <p>不同厂商的 PPM / 私有温控仍可能覆盖写入；没有对应功耗模型的设备会退化为通用百分比上限（55/75/90/95/100%）。本模块不保证所有机型的 GPU / DDR 节点可写，也不提供线程调度与屏幕刷新率接管。</p>
+        </article>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="主导航">
+      <a href="#overview" data-nav="overview" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14a8 8 0 1 1 16 0"/><path d="M12 14l3.6-3.6"/><circle cx="12" cy="14" r="1.3" fill="currentColor" stroke="none"/></svg>
+        <span>总览</span>
+      </a>
+      <a href="#apps" data-nav="apps">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></svg>
+        <span>应用</span>
+      </a>
+      <a href="#tuning" data-nav="tuning">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10"/><circle cx="16.5" cy="7" r="2.2"/><path d="M20 17H10"/><circle cx="7.5" cy="17" r="2.2"/><path d="M4 12h16"/><circle cx="12" cy="12" r="2"/></svg>
+        <span>调校</span>
+      </a>
+      <a href="#diag" data-nav="diag">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.2c0 4.4-2.9 7.7-7 9.8-4.1-2.1-7-5.4-7-9.8V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg>
+        <span>诊断</span>
+      </a>
+      <a href="#about" data-nav="about">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></svg>
+        <span>关于</span>
+      </a>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h3 id="confirm-title">确认操作</h3>
+      <p id="confirm-message"></p>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn ghost">取消</button>
+        <button value="confirm" class="btn primary">确认</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

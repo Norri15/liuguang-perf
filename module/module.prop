@@ -1,0 +1,6 @@
+id=liuguang_perf
+name=流光 · 性能调度
+version=v1.0.1
+versionCode=202701011
+author=Norri15
+description=表驱动 CPU 策略 · 单进程自适应调频 · 温控/电量守护 · 全应用分应用规则 · 启动爆发 · 纳西妲主题 WebUI（Magisk / KernelSU / APatch）

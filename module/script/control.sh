@@ -1,0 +1,904 @@
+#!/system/bin/sh
+# 流光 · 性能调度 —— 控制后端（WebUI 与命令行共用）
+#
+# 输出约定（纯文本、可选制表符 / 竖线分隔，前端 core.js 解析）：
+#   status     key<TAB>value
+#   snapshot   s|k=v|...  + c|policy|cur|min|max|hwmax|nr
+#   history    h<TAB>ts<TAB>load<TAB>temp<TAB>batt<TAB>mode<TAB>level
+#   rules      r<TAB>pkg<TAB>mode<TAB>label
+#   games      g<TAB>pkg<TAB>name<TAB>builtin|custom
+#   installed  i<TAB>pkg<TAB>label
+#   caps       cap<TAB>mode<TAB>cluster<TAB>mhz<TAB>typical_mhz 或 gen<TAB>mode<TAB>pct
+#   tunables   t<TAB>key<TAB>value
+#   diag       d<TAB>ok|warn|fail<TAB>item<TAB>detail
+#   logs       l<TAB>time<TAB>level<TAB>tag<TAB>message
+#   device     kv<TAB>section<TAB>label<TAB>value
+# 写操作成功打印 ok<TAB>...，失败写 stderr 并以非 0 退出。
+
+. "$(dirname "$0")/common.sh"
+
+ENGINE=$LG_MODDIR/script/engine.sh
+CPU_POLICY=$LG_MODDIR/script/cpu_policy.sh
+TABLE=$LG_MODDIR/soc_profiles.tsv
+INDEX=$LG_MODDIR/soc_index.tsv
+ALIAS=$LG_MODDIR/soc_alias.tsv
+GAME_LIST=$LG_MODDIR/game.list
+PERAPP=$CONF/perapp.conf
+CUSTOM=$CONF/custom_games.conf
+BOOTCAP=$STATE/boot_caps.tsv
+
+VERSION=$(grep '^version=' "$LG_MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2)
+[ -n "$VERSION" ] || VERSION=v0.0.0
+
+fail() {
+    printf 'control: %s\n' "$*" >&2
+    lg_log error control "$*"
+    exit 1
+}
+
+# ---------- 默认配置 ----------
+ensure_defaults() {
+    lg_ensure_dirs || return 1
+    for k in enabled auto burst battery_guard thermal_guard; do
+        [ -f "$CONF/$k" ] || conf_set "$k" on
+    done
+    [ -f "$CONF/manual_mode" ] || conf_set manual_mode performance
+    [ -f "$CONF/screen_off_mode" ] || conf_set screen_off_mode powersave
+    if [ ! -f "$CONF/tunables.conf" ]; then
+        tune_write_all "$(tune_default load_hi)" "$(tune_default load_mid)" "$(tune_default load_low)" \
+            "$(tune_default idle_ticks)" "$(tune_default batt_low)" "$(tune_default burst_sec)"
+    fi
+    if [ ! -f "$PERAPP" ]; then
+        printf '# 流光 · 性能调度 分应用规则\n# 格式：包名<TAB>模式<TAB>显示名（可选）；留空显示名时自动匹配游戏名单\n' > "$PERAPP"
+        chmod 0600 "$PERAPP" 2>/dev/null
+    fi
+    if [ ! -f "$CUSTOM" ]; then
+        printf '# 手动添加的游戏名单（包名<TAB>显示名），按游戏默认规则调度\n' > "$CUSTOM"
+        chmod 0600 "$CUSTOM" 2>/dev/null
+    fi
+    return 0
+}
+
+# ---------- 查询辅助 ----------
+game_builtin_name() {
+    gbn=$1
+    [ -f "$GAME_LIST" ] || return 1
+    while IFS="$TAB" read -r gbn_p gbn_n; do
+        case "$gbn_p" in ''|\#*) continue ;; esac
+        if [ "$gbn_p" = "$gbn" ]; then printf '%s' "$gbn_n"; return 0; fi
+    done < "$GAME_LIST"
+    return 1
+}
+
+lookup_label() {
+    ll=$1
+    ll_v=
+    ll_v=$(game_builtin_name "$ll" 2>/dev/null) || ll_v=
+    if [ -z "$ll_v" ] && [ -f "$CUSTOM" ]; then
+        while IFS="$TAB" read -r ll_p ll_n; do
+            case "$ll_p" in ''|\#*) continue ;; esac
+            if [ "$ll_p" = "$ll" ]; then ll_v=$ll_n; break; fi
+        done < "$CUSTOM"
+    fi
+    if [ -z "$ll_v" ] && [ -f "$PERAPP" ]; then
+        while IFS="$TAB" read -r ll_p ll_m ll_n; do
+            case "$ll_p" in ''|\#*) continue ;; esac
+            if [ "$ll_p" = "$ll" ] && [ -n "$ll_n" ]; then ll_v=$ll_n; break; fi
+        done < "$PERAPP"
+    fi
+    printf '%s' "$ll_v"
+}
+
+engine_running() {
+    er_pid=$(cat "$RUN/engine.pid" 2>/dev/null)
+    case "$er_pid" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$er_pid" 2>/dev/null
+}
+
+current_mode() {
+    cm_v=$(cat "$STATE/cur_mode" 2>/dev/null)
+    if valid_mode "$cm_v"; then
+        printf '%s' "$cm_v"
+    else
+        cm_m=$(conf_get manual_mode performance)
+        valid_mode "$cm_m" || cm_m=performance
+        printf '%s' "$cm_m"
+    fi
+}
+
+# ---------- SoC 识别：属性别名 + 真实簇拓扑指纹 ----------
+build_rt_sig() {
+    brs_sig=
+    for brs_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$brs_p" ] || continue
+        brs_rel=$(cat "$brs_p/related_cpus" 2>/dev/null)
+        brs_nr=0
+        for brs_c in $brs_rel; do
+            case "$brs_c" in ''|*[!0-9]*) continue ;; esac
+            brs_nr=$((brs_nr + 1))
+        done
+        [ "$brs_nr" -le 0 ] && brs_nr=1
+        brs_hw=$(cat "$brs_p/cpuinfo_max_freq" 2>/dev/null)
+        case "$brs_hw" in ''|*[!0-9]*) continue ;; esac
+        brs_sig="$brs_sig$brs_nr:$brs_hw:"
+    done
+    printf '%s' "$brs_sig"
+}
+
+detect_soc() {
+    dsp=$( { getprop ro.board.platform; getprop ro.soc.model; getprop ro.product.board; getprop ro.hardware; } 2>/dev/null | tr 'A-Z' 'a-z' | tr '\n' ' ')
+    ds_alias=
+    if [ -f "$ALIAS" ]; then
+        while IFS="$TAB" read -r dak dasoc; do
+            case "$dak" in ''|\#*) continue ;; esac
+            case "$dsp" in *"$dak"*) ds_alias=$dasoc; break ;; esac
+        done < "$ALIAS"
+    fi
+    ds_rt=$(build_rt_sig)
+    ds_best=
+    ds_bestscore=999999
+    if [ -n "$ds_rt" ] && [ -f "$INDEX" ]; then
+        while IFS="$TAB" read -r dname dsig; do
+            case "$dname" in ''|\#*) continue ;; esac
+            ds_score=0
+            ds_ok=1
+            ds_rest=$dsig
+            ds_rtrest=$ds_rt
+            ds_pairs=0
+            while [ -n "$ds_rest" ] || [ -n "$ds_rtrest" ]; do
+                case "$ds_rest" in
+                    '') ds_cnr=; ds_cfreq= ;;
+                    *:*) ds_cnr=${ds_rest%%:*}; ds_rest=${ds_rest#*:}
+                         case "$ds_rest" in
+                             '') ds_cfreq= ;;
+                             *:*) ds_cfreq=${ds_rest%%:*}; ds_rest=${ds_rest#*:} ;;
+                             *) ds_cfreq=$ds_rest; ds_rest= ;;
+                         esac ;;
+                    *) ds_ok=0; break ;;
+                esac
+                case "$ds_rtrest" in
+                    '') ds_rnr=; ds_rfreq= ;;
+                    *:*) ds_rnr=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:}
+                         case "$ds_rtrest" in
+                             '') ds_rfreq= ;;
+                             *:*) ds_rfreq=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:} ;;
+                             *) ds_rfreq=$ds_rtrest; ds_rtrest= ;;
+                         esac ;;
+                    *) ds_ok=0; break ;;
+                esac
+                [ -n "$ds_cnr" ] && [ -n "$ds_rnr" ] || { ds_ok=0; break; }
+                [ "$ds_cnr" = "$ds_rnr" ] || { ds_ok=0; break; }
+                case "$ds_cfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
+                case "$ds_rfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
+                [ "$ds_cfreq" -gt 0 ] 2>/dev/null || { ds_ok=0; break; }
+                ds_diff=$((ds_rfreq - ds_cfreq))
+                [ "$ds_diff" -lt 0 ] && ds_diff=$((0 - ds_diff))
+                ds_score=$((ds_score + ds_diff * 1000 / ds_cfreq))
+                ds_pairs=$((ds_pairs + 1))
+            done
+            [ "$ds_ok" = 1 ] && [ "$ds_pairs" -gt 0 ] || continue
+            [ "$ds_score" -le 250 ] || continue
+            case "$dsp" in *"$dname"*) ds_score=$((ds_score - 500)) ;; esac
+            [ -n "$ds_alias" ] && [ "$ds_alias" = "$dname" ] && ds_score=$((ds_score - 5000))
+            if [ "$ds_score" -lt "$ds_bestscore" ]; then
+                ds_best=$dname
+                ds_bestscore=$ds_score
+            fi
+        done < "$INDEX"
+    fi
+    if [ -n "$ds_best" ]; then
+        if [ -n "$ds_alias" ] && [ "$ds_alias" = "$ds_best" ]; then
+            printf '%s\talias' "$ds_best"
+        else
+            printf '%s\ttopology' "$ds_best"
+        fi
+    elif [ -n "$ds_alias" ] && [ -f "$TABLE" ] && grep -q "^$ds_alias$TAB" "$TABLE" 2>/dev/null; then
+        printf '%s\talias' "$ds_alias"
+    else
+        printf '__generic__\tgeneric'
+    fi
+}
+
+profile_rows() { # soc
+    if [ -f "$TABLE" ]; then
+        pr_n=$(grep -c "^$1$TAB" "$TABLE" 2>/dev/null)
+        case "$pr_n" in ''|*[!0-9]*) pr_n=0 ;; esac
+        printf '%s' "$pr_n"
+    else
+        printf '0'
+    fi
+}
+
+# ---------- init ----------
+cmd_init() {
+    ensure_defaults || fail "无法创建运行时目录 $RUNTIME"
+    sh "$CPU_POLICY" snapshot >/dev/null 2>&1
+    di=$(detect_soc)
+    di_soc=${di%%"$TAB"*}
+    di_src=${di#*"$TAB"}
+    conf_set soc "$di_soc"
+    conf_set soc_source "$di_src"
+    di_rows=$(profile_rows "$di_soc")
+    lg_log info boot "初始化完成：SoC=${di_soc}（${di_src}），策略表 ${di_rows} 行"
+    printf 'soc\t%s\nsource\t%s\nrows\t%s\n' "$di_soc" "$di_src" "$di_rows"
+}
+
+# ---------- status ----------
+cmd_status() {
+    cs_soc=$(conf_get soc __generic__)
+    cs_src=$(conf_get soc_source generic)
+    cs_rows=$(profile_rows "$cs_soc")
+    cs_mode=$(current_mode)
+    cs_daemon=stopped
+    engine_running && cs_daemon=running
+    cs_want=$(cat "$STATE/want_mode" 2>/dev/null)
+    [ -n "$cs_want" ] || cs_want=$cs_mode
+    cs_pct=$(cat "$STATE/applied_pct" 2>/dev/null)
+    [ -n "$cs_pct" ] || cs_pct=100
+    cs_lvl=$(cat "$STATE/thermal_level" 2>/dev/null)
+    [ -n "$cs_lvl" ] || cs_lvl=0
+    printf 'version\t%s\n' "$VERSION"
+    printf 'soc\t%s\n' "$cs_soc"
+    printf 'soc_source\t%s\n' "$cs_src"
+    printf 'profile_rows\t%s\n' "$cs_rows"
+    printf 'daemon\t%s\n' "$cs_daemon"
+    printf 'enabled\t%s\n' "$(conf_get enabled on)"
+    printf 'mode\t%s\n' "$cs_mode"
+    printf 'want\t%s\n' "$cs_want"
+    printf 'applied_pct\t%s\n' "$cs_pct"
+    printf 'thermal_level\t%s\n' "$cs_lvl"
+    printf 'auto\t%s\n' "$(conf_get auto on)"
+    printf 'burst\t%s\n' "$(conf_get burst on)"
+    printf 'battery_guard\t%s\n' "$(conf_get battery_guard on)"
+    printf 'thermal_guard\t%s\n' "$(conf_get thermal_guard on)"
+    printf 'manual_mode\t%s\n' "$(conf_get manual_mode performance)"
+    printf 'screen_off_mode\t%s\n' "$(conf_get screen_off_mode powersave)"
+    printf 'heartbeat\t%s\n' "$(cat "$STATE/heartbeat" 2>/dev/null || printf 0)"
+    printf 'now\t%s\n' "$(now_epoch)"
+}
+
+# ---------- snapshot ----------
+cmd_snapshot() {
+    sn_mode=$(current_mode)
+    sn_want=$sn_mode sn_fg=none sn_screen=awake sn_load=0 sn_temp=0 sn_batt=0 sn_charging=0 sn_level=0 sn_btemp=0 sn_ts=0
+    if [ -f "$STATE/live" ]; then
+        IFS="$TAB" read -r sn_load sn_temp sn_batt sn_charging sn_screen sn_fg sn_level sn_want sn_ts sn_btemp < "$STATE/live" 2>/dev/null
+    fi
+    valid_mode "$sn_want" || sn_want=$sn_mode
+    sn_daemon=stopped
+    engine_running && sn_daemon=running
+    printf 's|mode=%s|want=%s|fg=%s|screen=%s|load=%s|temp=%s|batt=%s|charging=%s|level=%s|btemp=%s|daemon=%s\n' \
+        "$sn_mode" "$sn_want" "$sn_fg" "$sn_screen" "$sn_load" "$sn_temp" "$sn_batt" "$sn_charging" "$sn_level" "$sn_btemp" "$sn_daemon"
+    for sn_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$sn_p" ] || continue
+        sn_cur=$(cat "$sn_p/scaling_cur_freq" 2>/dev/null)
+        sn_min=$(cat "$sn_p/scaling_min_freq" 2>/dev/null)
+        sn_max=$(cat "$sn_p/scaling_max_freq" 2>/dev/null)
+        sn_hw=$(cat "$sn_p/cpuinfo_max_freq" 2>/dev/null)
+        sn_nr=0
+        for sn_c in $(cat "$sn_p/related_cpus" 2>/dev/null); do
+            case "$sn_c" in ''|*[!0-9]*) continue ;; esac
+            sn_nr=$((sn_nr + 1))
+        done
+        [ "$sn_nr" -le 0 ] && sn_nr=1
+        case "$sn_cur" in ''|*[!0-9]*) sn_cur=0 ;; esac
+        case "$sn_min" in ''|*[!0-9]*) sn_min=0 ;; esac
+        case "$sn_max" in ''|*[!0-9]*) sn_max=0 ;; esac
+        case "$sn_hw" in ''|*[!0-9]*) sn_hw=0 ;; esac
+        printf 'c|%s|%s|%s|%s|%s|%s\n' "${sn_p##*/}" "$sn_cur" "$sn_min" "$sn_max" "$sn_hw" "$sn_nr"
+    done
+}
+
+cmd_history() {
+    ch_n=${1:-180}
+    valid_uint "$ch_n" || ch_n=180
+    [ "$ch_n" -le 240 ] || ch_n=240
+    [ -f "$HISTORY" ] || return 0
+    tail -n "$ch_n" "$HISTORY" 2>/dev/null | while IFS="$TAB" read -r ch_ts ch_load ch_temp ch_batt ch_mode ch_lvl; do
+        [ -n "$ch_ts" ] || continue
+        printf 'h\t%s\t%s\t%s\t%s\t%s\t%s\n' "$ch_ts" "$ch_load" "$ch_temp" "$ch_batt" "$ch_mode" "$ch_lvl"
+    done
+}
+
+# ---------- 写操作 ----------
+run_tick_quiet() {
+    flag_on enabled || return 0
+    sh "$ENGINE" tick >/dev/null 2>&1
+}
+require_enabled() {
+    flag_on enabled || fail "调度服务已暂停，请先在总览页开启「调度服务」"
+}
+
+cmd_mode() {
+    cm_m=$1
+    valid_mode "$cm_m" || fail "无效模式：${cm_m:-空}"
+    require_enabled
+    conf_set manual_mode "$cm_m" || fail "写入 manual_mode 失败"
+    conf_set auto off || fail "写入 auto 失败"
+    lg_log info control "手动锁定模式 ${cm_m}（自动调频关闭）"
+    if sh "$ENGINE" tick >/dev/null 2>&1; then
+        printf 'ok\tmode\t%s\n' "$cm_m"
+    else
+        fail "已保存模式 ${cm_m}，但 CPU 策略应用失败，请查看诊断与日志"
+    fi
+}
+
+cmd_screen_off() {
+    cso_m=$1
+    case "$cso_m" in
+        powersave|balance|performance) ;;
+        *) fail "熄屏规则仅支持 powersave / balance / performance" ;;
+    esac
+    conf_set screen_off_mode "$cso_m" || fail "写入 screen_off_mode 失败"
+    lg_log info control "熄屏规则 $cso_m"
+    run_tick_quiet
+    printf 'ok\tscreen_off\t%s\n' "$cso_m"
+}
+
+cmd_auto() {
+    case "$1" in
+        on)
+            conf_set auto on || fail "写入 auto 失败"
+            lg_log info control "自动调频已开启"
+            run_tick_quiet
+            printf 'ok\tauto\ton\n' ;;
+        off)
+            ca_cur=$(current_mode)
+            conf_set manual_mode "$ca_cur" || fail "写入 manual_mode 失败"
+            conf_set auto off || fail "写入 auto 失败"
+            lg_log info control "自动调频已关闭，保持当前模式 $(mode_cn "$ca_cur")"
+            printf 'ok\tauto\toff\n' ;;
+        *) fail "usage: auto on|off" ;;
+    esac
+}
+
+cmd_set() {
+    cs_k=$1
+    cs_v=$2
+    case "$cs_k" in burst|battery_guard|thermal_guard) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
+    case "$cs_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
+    conf_set "$cs_k" "$cs_v" || fail "写入 $cs_k 失败"
+    lg_log info control "开关 $cs_k=$cs_v"
+    run_tick_quiet
+    printf 'ok\tset\t%s\t%s\n' "$cs_k" "$cs_v"
+}
+
+cmd_engine() {
+    case "$1" in
+        on)
+            conf_set enabled on || fail "写入 enabled 失败"
+            sh "$ENGINE" start >/dev/null 2>&1
+            sh "$ENGINE" tick >/dev/null 2>&1
+            ce_i=0
+            while [ "$ce_i" -lt 3 ]; do
+                engine_running && break
+                sleep 1 2>/dev/null
+                ce_i=$((ce_i + 1))
+            done
+            lg_log info control "调度服务已开启"
+            printf 'ok\tengine\ton\n' ;;
+        off)
+            conf_set enabled off || fail "写入 enabled 失败"
+            sh "$ENGINE" stop >/dev/null 2>&1
+            sh "$CPU_POLICY" restore >/dev/null 2>&1
+            lg_log info control "调度服务已暂停，CPU 频率已恢复开机边界"
+            printf 'ok\tengine\toff\n' ;;
+        *) fail "usage: engine on|off" ;;
+    esac
+}
+
+cmd_rule() {
+    cr_pkg=$1
+    cr_mode=$2
+    cr_label=${3:-}
+    valid_pkg "$cr_pkg" || fail "无效包名：${cr_pkg:-空}"
+    case "$cr_mode" in delete|auto) cr_mode=auto ;; esac
+    if [ "$cr_mode" != auto ]; then valid_mode "$cr_mode" || fail "无效模式：${cr_mode:-空}"; fi
+    [ -f "$PERAPP" ] || ensure_defaults
+    if [ -z "$cr_label" ]; then cr_label=$(lookup_label "$cr_pkg"); fi
+    cr_tmp="$RUNTIME/.perapp.$$"
+    cr_found=0
+    {
+        printf '# 流光 · 性能调度 分应用规则\n# 格式：包名<TAB>模式<TAB>显示名（可选）\n'
+        while IFS="$TAB" read -r cr_p cr_m cr_n; do
+            case "$cr_p" in ''|\#*) continue ;; esac
+            valid_pkg "$cr_p" || continue
+            if [ "$cr_p" = "$cr_pkg" ]; then
+                cr_found=1
+                [ "$cr_mode" = auto ] && continue
+                printf '%s\t%s\t%s\n' "$cr_p" "$cr_mode" "$cr_label"
+            else
+                printf '%s\t%s\t%s\n' "$cr_p" "$cr_m" "$cr_n"
+            fi
+        done < "$PERAPP"
+        if [ "$cr_found" = 0 ] && [ "$cr_mode" != auto ]; then
+            printf '%s\t%s\t%s\n' "$cr_pkg" "$cr_mode" "$cr_label"
+        fi
+    } > "$cr_tmp" 2>/dev/null || { rm -f "$cr_tmp"; fail "写入规则失败"; }
+    [ -f "$PERAPP" ] && cp -f "$PERAPP" "$PERAPP.bak" 2>/dev/null
+    mv -f "$cr_tmp" "$PERAPP" 2>/dev/null || { rm -f "$cr_tmp"; fail "写入规则失败"; }
+    chmod 0600 "$PERAPP" 2>/dev/null
+    if [ "$cr_mode" = auto ]; then
+        lg_log info control "移除分应用规则 $cr_pkg"
+    else
+        lg_log info control "分应用规则 $cr_pkg -> $cr_mode"
+    fi
+    run_tick_quiet
+    printf 'ok\trule\t%s\t%s\n' "$cr_pkg" "$cr_mode"
+}
+
+cmd_rules() {
+    [ -f "$PERAPP" ] || return 0
+    while IFS="$TAB" read -r rr_p rr_m rr_n; do
+        case "$rr_p" in ''|\#*) continue ;; esac
+        valid_pkg "$rr_p" || continue
+        valid_mode "$rr_m" || continue
+        if [ -z "$rr_n" ]; then rr_n=$(lookup_label "$rr_p"); fi
+        [ -n "$rr_n" ] || rr_n=$rr_p
+        printf 'r\t%s\t%s\t%s\n' "$rr_p" "$rr_m" "$rr_n"
+    done < "$PERAPP"
+}
+
+cmd_games() {
+    if [ -f "$GAME_LIST" ]; then
+        while IFS="$TAB" read -r gg_p gg_n; do
+            case "$gg_p" in ''|\#*) continue ;; esac
+            printf 'g\t%s\t%s\tbuiltin\n' "$gg_p" "$gg_n"
+        done < "$GAME_LIST"
+    fi
+    if [ -f "$CUSTOM" ]; then
+        while IFS="$TAB" read -r gg_p gg_n; do
+            case "$gg_p" in ''|\#*) continue ;; esac
+            [ -n "$gg_n" ] || gg_n=$gg_p
+            printf 'g\t%s\t%s\tcustom\n' "$gg_p" "$gg_n"
+        done < "$CUSTOM"
+    fi
+}
+
+cmd_installed() {
+    ci_out=$(pm list packages -3 2>/dev/null)
+    [ -n "$ci_out" ] || ci_out=$(pm list packages 2>/dev/null)
+    printf '%s\n' "$ci_out" | while IFS= read -r ci_line; do
+        ci_pkg=${ci_line#package:}
+        ci_pkg=$(printf '%s' "$ci_pkg" | tr -d '\r')
+        valid_pkg "$ci_pkg" || continue
+        ci_lbl=$(lookup_label "$ci_pkg")
+        printf 'i\t%s\t%s\n' "$ci_pkg" "$ci_lbl"
+    done
+}
+
+cmd_addgame() {
+    cg_pkg=$1
+    cg_name=${2:-}
+    valid_pkg "$cg_pkg" || fail "无效包名：${cg_pkg:-空}"
+    if game_builtin_name "$cg_pkg" >/dev/null 2>&1; then
+        fail "内置游戏名单已收录 ${cg_pkg}"
+    fi
+    cg_name=$(printf '%s' "$cg_name" | tr '\t\r\n' '   ')
+    [ -n "$cg_name" ] || cg_name=$cg_pkg
+    [ "${#cg_name}" -le 48 ] || fail "显示名称过长（最多 48 个字符）"
+    [ -f "$CUSTOM" ] || ensure_defaults
+    cg_tmp="$RUNTIME/.custom.$$"
+    {
+        printf '# 手动添加的游戏名单（包名<TAB>显示名），按游戏默认规则调度\n'
+        while IFS="$TAB" read -r cg_p cg_n; do
+            case "$cg_p" in ''|\#*) continue ;; esac
+            [ "$cg_p" = "$cg_pkg" ] && continue
+            printf '%s\t%s\n' "$cg_p" "$cg_n"
+        done < "$CUSTOM"
+        printf '%s\t%s\n' "$cg_pkg" "$cg_name"
+    } > "$cg_tmp" 2>/dev/null || { rm -f "$cg_tmp"; fail "写入自定义名单失败"; }
+    mv -f "$cg_tmp" "$CUSTOM" 2>/dev/null || { rm -f "$cg_tmp"; fail "写入自定义名单失败"; }
+    chmod 0600 "$CUSTOM" 2>/dev/null
+    lg_log info control "手动添加游戏 $cg_pkg（$cg_name）"
+    run_tick_quiet
+    printf 'ok\taddgame\t%s\n' "$cg_pkg"
+}
+
+cmd_delgame() {
+    dg_pkg=$1
+    valid_pkg "$dg_pkg" || fail "无效包名：${dg_pkg:-空}"
+    if game_builtin_name "$dg_pkg" >/dev/null 2>&1; then
+        fail "内置游戏不可移除，可用分应用规则覆盖其模式"
+    fi
+    [ -f "$CUSTOM" ] || fail "自定义游戏名单为空"
+    dg_tmp="$RUNTIME/.custom.$$"
+    dg_found=0
+    {
+        printf '# 手动添加的游戏名单（包名<TAB>显示名），按游戏默认规则调度\n'
+        while IFS="$TAB" read -r dg_p dg_n; do
+            case "$dg_p" in ''|\#*) continue ;; esac
+            if [ "$dg_p" = "$dg_pkg" ]; then dg_found=1; continue; fi
+            printf '%s\t%s\n' "$dg_p" "$dg_n"
+        done < "$CUSTOM"
+    } > "$dg_tmp" 2>/dev/null || { rm -f "$dg_tmp"; fail "写入自定义名单失败"; }
+    [ "$dg_found" = 1 ] || { rm -f "$dg_tmp"; fail "不在自定义游戏名单中：$dg_pkg"; }
+    mv -f "$dg_tmp" "$CUSTOM" 2>/dev/null || { rm -f "$dg_tmp"; fail "写入自定义名单失败"; }
+    lg_log info control "移出自定义游戏 $dg_pkg"
+    run_tick_quiet
+    printf 'ok\tdelgame\t%s\n' "$dg_pkg"
+}
+
+cmd_caps() {
+    cc_soc=$(conf_get soc __generic__)
+    cc_found=0
+    if [ -f "$TABLE" ] && grep -q "^$cc_soc$TAB" "$TABLE" 2>/dev/null; then
+        cc_found=1
+        grep "^$cc_soc$TAB" "$TABLE" 2>/dev/null | while IFS="$TAB" read -r cc_s cc_m cc_c cc_f cc_cap cc_t; do
+            printf 'cap\t%s\t%s\t%s\t%s\n' "$cc_m" "$cc_c" "$((cc_cap / 1000))" "$((cc_t / 1000))"
+        done
+    fi
+    if [ "$cc_found" = 0 ]; then
+        for cc_m in $LG_MODES; do
+            printf 'gen\t%s\t%s\n' "$cc_m" "$(generic_pct "$cc_m")"
+        done
+    fi
+}
+
+cmd_tunables() {
+    for ct_k in load_hi load_mid load_low idle_ticks batt_low burst_sec; do
+        printf 't\t%s\t%s\n' "$ct_k" "$(tune_get "$ct_k")"
+    done
+}
+
+tune_in_range() { # key value
+    tr_k=$1 tr_v=$2
+    valid_uint "$tr_v" || return 1
+    case "$tr_k" in
+        load_hi) [ "$tr_v" -ge 40 ] && [ "$tr_v" -le 95 ] ;;
+        load_mid) [ "$tr_v" -ge 10 ] && [ "$tr_v" -le 80 ] ;;
+        load_low) [ "$tr_v" -ge 5 ] && [ "$tr_v" -le 50 ] ;;
+        idle_ticks) [ "$tr_v" -ge 2 ] && [ "$tr_v" -le 20 ] ;;
+        batt_low) [ "$tr_v" -ge 5 ] && [ "$tr_v" -le 40 ] ;;
+        burst_sec) [ "$tr_v" -ge 0 ] && [ "$tr_v" -le 30 ] ;;
+        *) return 1 ;;
+    esac
+}
+
+cmd_tune() {
+    cu_k=$1
+    cu_v=$2
+    case "$cu_k" in load_hi|load_mid|load_low|idle_ticks|batt_low|burst_sec) ;; *) fail "未知参数：${cu_k:-空}" ;; esac
+    tune_in_range "$cu_k" "$cu_v" || fail "参数 ${cu_k} 超出允许范围：${cu_v:-空}"
+    cu_hi=$(tune_get load_hi); cu_mid=$(tune_get load_mid); cu_low=$(tune_get load_low)
+    cu_idle=$(tune_get idle_ticks); cu_batt=$(tune_get batt_low); cu_burst=$(tune_get burst_sec)
+    case "$cu_k" in
+        load_hi) cu_hi=$cu_v ;;
+        load_mid) cu_mid=$cu_v ;;
+        load_low) cu_low=$cu_v ;;
+        idle_ticks) cu_idle=$cu_v ;;
+        batt_low) cu_batt=$cu_v ;;
+        burst_sec) cu_burst=$cu_v ;;
+    esac
+    if [ "$cu_low" -ge "$cu_mid" ] || [ "$cu_mid" -gt "$cu_hi" ]; then
+        fail "阈值需满足：轻载回落(${cu_low}) < 升性能(${cu_mid}) ≤ 升极速(${cu_hi})"
+    fi
+    tune_write_all "$cu_hi" "$cu_mid" "$cu_low" "$cu_idle" "$cu_batt" "$cu_burst" || fail "写入调参失败"
+    lg_log info control "调参 $cu_k=$cu_v"
+    run_tick_quiet
+    printf 'ok\ttune\t%s\t%s\n' "$cu_k" "$cu_v"
+}
+
+# ---------- 诊断 ----------
+cmd_diag() {
+    di_now=$(now_epoch)
+    # 引擎
+    if flag_on enabled; then
+        if engine_running; then
+            di_hb=$(cat "$STATE/heartbeat" 2>/dev/null)
+            case "$di_hb" in ''|*[!0-9]*) di_age=9999 ;; *) di_age=$((di_now - di_hb)); [ "$di_age" -lt 0 ] && di_age=0 ;; esac
+            if [ "$di_age" -le 20 ] 2>/dev/null; then
+                printf 'd\tok\t调度引擎\t守护进程运行中，心跳 ${di_age} 秒前\n'
+            else
+                printf 'd\twarn\t调度引擎\t守护进程在运行，但心跳已 ${di_age} 秒未更新（可能刚启动或卡住）\n'
+            fi
+        else
+            printf 'd\twarn\t调度引擎\t守护进程未运行（刚开机时可能尚未就绪；若持续如此请重启）\n'
+        fi
+    else
+        printf 'd\twarn\t调度引擎\t调度服务已暂停，CPU 频率保持开机边界\n'
+    fi
+    # SoC
+    di_soc=$(conf_get soc __generic__)
+    di_src=$(conf_get soc_source generic)
+    di_rows=$(profile_rows "$di_soc")
+    if [ "$di_rows" -gt 0 ] && [ "$di_soc" != __generic__ ]; then
+        printf 'd\tok\tSoC 功耗模型\t%s（来源 %s，策略表 %s 行）\n' "$di_soc" "$di_src" "$di_rows"
+    else
+        printf 'd\twarn\tSoC 功耗模型\t未匹配到平台配置，使用通用百分比上限（55/75/90/95/100%%）\n'
+    fi
+    # cpufreq 节点
+    di_pn=0; di_pw=0
+    for di_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$di_p" ] || continue
+        [ -e "$di_p/scaling_max_freq" ] || continue
+        di_pn=$((di_pn + 1))
+        [ -w "$di_p/scaling_max_freq" ] && di_pw=$((di_pw + 1))
+    done
+    if [ "$di_pn" -eq 0 ]; then
+        printf 'd\tfail\tCPUFreq 节点\t未发现 scaling_max_freq，模块无法限制频率\n'
+    elif [ "$di_pw" -eq "$di_pn" ]; then
+        printf 'd\tok\tCPUFreq 节点\t%s 个簇的上限节点存在且可写\n' "$di_pn"
+    else
+        printf 'd\twarn\tCPUFreq 节点\t%s/%s 个簇的上限节点可写，其余可能依赖 MTK PPM 兜底\n' "$di_pw" "$di_pn"
+    fi
+    # 热区
+    di_tz=0; di_tzy=0
+    for di_z in "$SYSFS"/class/thermal/thermal_zone*; do
+        [ -r "$di_z/type" ] || continue
+        di_tzy=$((di_tzy + 1))
+        di_ty=$(cat "$di_z/type" 2>/dev/null)
+        case "$di_ty" in
+            *[Gg][Pp][Uu]*|*battery*|*BATTERY*|*charger*|*CHARGE*) continue ;;
+            *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*cluster*|*big*|*little*|*mtkts*|*core*) di_tz=$((di_tz + 1)) ;;
+        esac
+    done
+    if [ "$di_tz" -gt 0 ]; then
+        printf 'd\tok\t温度热区\t匹配到 %s 个 CPU/SoC 热区（共 %s 个热区）\n' "$di_tz" "$di_tzy"
+    else
+        printf 'd\twarn\t温度热区\t未匹配到 CPU/SoC 热区（共 %s 个），温控闸门可能不会触发\n' "$di_tzy"
+    fi
+    # 电池
+    if [ -r "$SYSFS/class/power_supply/battery/capacity" ]; then
+        printf 'd\tok\t电池节点\t电量 / 状态节点可读，低电量守护可用\n'
+    else
+        printf 'd\twarn\t电池节点\t未读取到 battery/capacity，将退回 dumpsys battery\n'
+    fi
+    # 前台识别
+    di_top=0
+    for di_f in "$DEV/cpuset/top-app/tasks" "$DEV/cpuset/top-app/cgroup.procs" \
+                "$SYSFS/fs/cgroup/top-app/cgroup.procs" "$SYSFS/fs/cgroup/top-app/tasks"; do
+        [ -r "$di_f" ] && { di_top=1; break; }
+    done
+    if [ "$di_top" = 1 ]; then
+        printf 'd\tok\t前台识别\ttop-app cpuset 可读，3 秒级识别游戏与规则应用\n'
+    else
+        printf 'd\twarn\t前台识别\ttop-app cpuset 不可读，前台识别退化为 dumpsys（约 20 秒一次）\n'
+    fi
+    # 开机快照
+    if [ -s "$BOOTCAP" ]; then
+        di_bc=$(wc -l < "$BOOTCAP" 2>/dev/null | tr -dc '0-9')
+        printf 'd\tok\t开机频率快照\t已记录 %s 个簇的开机边界，可随时还原\n' "${di_bc:-0}"
+    else
+        printf 'd\twarn\t开机频率快照\t尚未记录开机边界（首次应用策略前会自动记录）\n'
+    fi
+    # 配置完整性
+    di_bad=0
+    if [ -f "$PERAPP" ]; then
+        while IFS="$TAB" read -r di_p di_m di_n; do
+            case "$di_p" in ''|\#*) continue ;; esac
+            valid_pkg "$di_p" && valid_mode "$di_m" || di_bad=$((di_bad + 1))
+        done < "$PERAPP"
+    fi
+    if [ "$di_bad" -eq 0 ]; then
+        printf 'd\tok\t配置文件\t规则与自定义名单格式正常\n'
+    else
+        printf 'd\twarn\t配置文件\t发现 %s 行无效分应用规则（将被忽略）\n' "$di_bad"
+    fi
+    # 备份目录
+    if [ -d "$SDCARD/Download" ] || mkdir -p "$SDCARD/Download" 2>/dev/null; then
+        printf 'd\tok\t备份目录\t%s 可写\n' "$SDCARD/Download"
+    else
+        printf 'd\twarn\t备份目录\t无法写入 %s/Download，导出 / 导入不可用\n' "$SDCARD"
+    fi
+}
+
+# ---------- 日志 ----------
+cmd_logs() {
+    cl_n=${1:-80}
+    valid_uint "$cl_n" || cl_n=80
+    [ "$cl_n" -le 200 ] || cl_n=200
+    [ -f "$LOG" ] || return 0
+    tail -n "$cl_n" "$LOG" 2>/dev/null | while IFS="$TAB" read -r cl_ts cl_lv cl_tg cl_msg; do
+        [ -n "$cl_ts" ] || continue
+        printf 'l\t%s\t%s\t%s\t%s\n' "$cl_ts" "$cl_lv" "$cl_tg" "$cl_msg"
+    done
+}
+
+cmd_logline() {
+    cll_lv=$1 cll_tg=$2
+    shift 2
+    case "$cll_lv" in info|warn|error) ;; *) fail "无效日志级别" ;; esac
+    case "$cll_tg" in ''|*[!a-z0-9_.-]*) fail "无效日志标签" ;; esac
+    lg_log "$cll_lv" "$cll_tg" "$*"
+    printf 'ok\tlogline\n'
+}
+
+# ---------- 备份 / 导入 ----------
+cmd_backup() {
+    mkdir -p "$SDCARD/Download" 2>/dev/null || fail "无法创建 $SDCARD/Download"
+    cb_tmp="$BACKUP.tmp.$$"
+    {
+        printf '# liuguang-perf backup v1\n'
+        printf '[flags]\n'
+        printf 'enabled=%s\n' "$(conf_get enabled on)"
+        printf 'auto=%s\n' "$(conf_get auto on)"
+        printf 'burst=%s\n' "$(conf_get burst on)"
+        printf 'battery_guard=%s\n' "$(conf_get battery_guard on)"
+        printf 'thermal_guard=%s\n' "$(conf_get thermal_guard on)"
+        printf 'manual_mode=%s\n' "$(conf_get manual_mode performance)"
+        printf 'screen_off_mode=%s\n' "$(conf_get screen_off_mode powersave)"
+        printf '[tunables]\n'
+        for cb_k in load_hi load_mid load_low idle_ticks batt_low burst_sec; do
+            printf '%s=%s\n' "$cb_k" "$(tune_get "$cb_k")"
+        done
+        printf '[rules]\n'
+        if [ -f "$PERAPP" ]; then
+            while IFS="$TAB" read -r cb_p cb_m cb_n; do
+                case "$cb_p" in ''|\#*) continue ;; esac
+                printf '%s\t%s\t%s\n' "$cb_p" "$cb_m" "$cb_n"
+            done < "$PERAPP"
+        fi
+        printf '[custom]\n'
+        if [ -f "$CUSTOM" ]; then
+            while IFS="$TAB" read -r cb_p cb_n; do
+                case "$cb_p" in ''|\#*) continue ;; esac
+                printf '%s\t%s\n' "$cb_p" "$cb_n"
+            done < "$CUSTOM"
+        fi
+    } > "$cb_tmp" 2>/dev/null || { rm -f "$cb_tmp"; fail "写入备份失败"; }
+    mv -f "$cb_tmp" "$BACKUP" 2>/dev/null || { rm -f "$cb_tmp"; fail "写入备份失败"; }
+    chmod 0644 "$BACKUP" 2>/dev/null
+    lg_log info control "已导出配置备份到 $BACKUP"
+    printf 'ok\tbackup\t%s\n' "$BACKUP"
+}
+
+cmd_import() {
+    ci_f=$BACKUP
+    [ -f "$ci_f" ] || fail "未找到备份文件：$ci_f"
+    ci_sec=
+    ci_enabled= ci_auto= ci_burst= ci_bg= ci_tg= ci_manual= ci_screen=
+    ci_hi= ci_mid= ci_low= ci_idle= ci_batt= ci_burst_sec=
+    ci_rules="$RUNTIME/.import.rules.$$"
+    ci_custom="$RUNTIME/.import.custom.$$"
+    : > "$ci_rules"
+    : > "$ci_custom"
+    ci_has_rules=0
+    ci_has_custom=0
+    while IFS= read -r ci_line || [ -n "$ci_line" ]; do
+        ci_line=$(printf '%s' "$ci_line" | tr -d '\r')
+        case "$ci_line" in
+            ''|\#*) continue ;;
+            '['*']')
+                ci_sec=${ci_line#[}
+                ci_sec=${ci_sec%]}
+                [ "$ci_sec" = rules ] && ci_has_rules=1
+                [ "$ci_sec" = custom ] && ci_has_custom=1
+                continue ;;
+        esac
+        case "$ci_sec" in
+            flags)
+                ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
+                case "$ci_k" in
+                    enabled|auto|burst|battery_guard|thermal_guard)
+                        case "$ci_v" in on|off) ;; *) fail "备份中的开关值无效：$ci_k=$ci_v" ;; esac ;;
+                esac
+                case "$ci_k" in
+                    enabled) ci_enabled=$ci_v ;;
+                    auto) ci_auto=$ci_v ;;
+                    burst) ci_burst=$ci_v ;;
+                    battery_guard) ci_bg=$ci_v ;;
+                    thermal_guard) ci_tg=$ci_v ;;
+                    manual_mode) valid_mode "$ci_v" || fail "备份中的模式无效：$ci_v"; ci_manual=$ci_v ;;
+                    screen_off_mode) valid_mode "$ci_v" || fail "备份中的熄屏模式无效：$ci_v"; ci_screen=$ci_v ;;
+                esac ;;
+            tunables)
+                ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
+                tune_in_range "$ci_k" "$ci_v" || fail "备份中的参数无效：$ci_k=$ci_v"
+                case "$ci_k" in
+                    load_hi) ci_hi=$ci_v ;;
+                    load_mid) ci_mid=$ci_v ;;
+                    load_low) ci_low=$ci_v ;;
+                    idle_ticks) ci_idle=$ci_v ;;
+                    batt_low) ci_batt=$ci_v ;;
+                    burst_sec) ci_burst_sec=$ci_v ;;
+                esac ;;
+            rules)
+                ci_p=${ci_line%%"$TAB"*}; ci_rest=${ci_line#*"$TAB"}
+                ci_m=${ci_rest%%"$TAB"*}
+                ci_n=; case "$ci_rest" in *"$TAB"*) ci_n=${ci_rest#*"$TAB"} ;; esac
+                valid_pkg "$ci_p" && valid_mode "$ci_m" || fail "备份中的规则无效：$ci_line"
+                ci_n=$(printf '%s' "$ci_n" | tr '\t\r\n' '   ')
+                printf '%s\t%s\t%s\n' "$ci_p" "$ci_m" "$ci_n" >> "$ci_rules" ;;
+            custom)
+                ci_p=${ci_line%%"$TAB"*}; ci_n=; case "$ci_line" in *"$TAB"*) ci_n=${ci_line#*"$TAB"} ;; esac
+                valid_pkg "$ci_p" || fail "备份中的自定义包名无效：$ci_p"
+                ci_n=$(printf '%s' "$ci_n" | tr '\t\r\n' '   ')
+                [ -n "$ci_n" ] || ci_n=$ci_p
+                printf '%s\t%s\n' "$ci_p" "$ci_n" >> "$ci_custom" ;;
+            *) fail "备份文件格式无法识别（缺少分节头）" ;;
+        esac
+    done < "$ci_f"
+
+    # 参数交叉校验（未提供的沿用当前值）
+    cur_hi=${ci_hi:-$(tune_get load_hi)}
+    cur_mid=${ci_mid:-$(tune_get load_mid)}
+    cur_low=${ci_low:-$(tune_get load_low)}
+    if [ "$cur_low" -ge "$cur_mid" ] || [ "$cur_mid" -gt "$cur_hi" ]; then
+        rm -f "$ci_rules" "$ci_custom"
+        fail "备份中的阈值不满足：轻载回落(${cur_low}) < 升性能(${cur_mid}) ≤ 升极速(${cur_hi})"
+    fi
+
+    ensure_defaults
+    [ -n "$ci_enabled" ] && conf_set enabled "$ci_enabled"
+    [ -n "$ci_auto" ] && conf_set auto "$ci_auto"
+    [ -n "$ci_burst" ] && conf_set burst "$ci_burst"
+    [ -n "$ci_bg" ] && conf_set battery_guard "$ci_bg"
+    [ -n "$ci_tg" ] && conf_set thermal_guard "$ci_tg"
+    [ -n "$ci_manual" ] && conf_set manual_mode "$ci_manual"
+    [ -n "$ci_screen" ] && conf_set screen_off_mode "$ci_screen"
+    tune_write_all "$cur_hi" "$cur_mid" "$cur_low" "${ci_idle:-$(tune_get idle_ticks)}" \
+        "${ci_batt:-$(tune_get batt_low)}" "${ci_burst_sec:-$(tune_get burst_sec)}"
+
+    ci_rc=0
+    if [ "$ci_has_rules" = 1 ]; then
+        { printf '# 流光 · 性能调度 分应用规则（导入）\n'; cat "$ci_rules"; } > "$RUNTIME/.perapp.import.$$" &&
+            mv -f "$RUNTIME/.perapp.import.$$" "$PERAPP"
+        ci_rc=$(wc -l < "$PERAPP" 2>/dev/null | tr -dc '0-9')
+    fi
+    if [ "$ci_has_custom" = 1 ]; then
+        { printf '# 手动添加的游戏名单（导入）\n'; cat "$ci_custom"; } > "$RUNTIME/.custom.import.$$" &&
+            mv -f "$RUNTIME/.custom.import.$$" "$CUSTOM"
+    fi
+    rm -f "$ci_rules" "$ci_custom"
+    sh "$CPU_POLICY" snapshot >/dev/null 2>&1
+    lg_log info control "已从备份导入配置（$ci_f）"
+    if flag_on enabled; then sh "$ENGINE" tick >/dev/null 2>&1; fi
+    printf 'ok\timport\t%s\n' "${ci_rc:-0}"
+}
+
+# ---------- 设备信息 ----------
+cmd_device() {
+    dv_prop() { p=$(getprop "$1" 2>/dev/null); printf '%s' "$p"; }
+    dv_soc=$(conf_get soc __generic__)
+    dv_src=$(conf_get soc_source generic)
+    dv_mem=
+    if [ -r "$PROC/meminfo" ]; then
+        while read -r dv_k dv_v dv_u; do
+            if [ "$dv_k" = "MemTotal:" ]; then dv_mem=$((dv_v / 1024)); break; fi
+        done < "$PROC/meminfo"
+    fi
+    printf 'kv\tdevice\t品牌\t%s\n' "$(dv_prop ro.product.brand)"
+    printf 'kv\tdevice\t机型\t%s\n' "$(dv_prop ro.product.model)"
+    printf 'kv\tdevice\t系统\tAndroid %s（SDK %s）\n' "$(dv_prop ro.build.version.release)" "$(dv_prop ro.build.version.sdk)"
+    printf 'kv\tdevice\t内核\t%s\n' "$(uname -r 2>/dev/null)"
+    printf 'kv\tdevice\t架构\t%s\n' "$(dv_prop ro.product.cpu.abi)"
+    printf 'kv\tdevice\t平台\t%s / %s\n' "$(dv_prop ro.board.platform)" "$(dv_prop ro.soc.model)"
+    printf 'kv\tdevice\tSoC 配置\t%s（%s）\n' "$dv_soc" "$dv_src"
+    printf 'kv\tdevice\t内存\t%s MB\n' "${dv_mem:-未知}"
+    printf 'kv\tmodule\t版本\t%s\n' "$VERSION"
+    printf 'kv\tmodule\t模块 ID\tliuguang_perf\n'
+}
+
+# ---------- 分发 ----------
+case "$1" in
+    init) cmd_init ;;
+    status) cmd_status ;;
+    snapshot) cmd_snapshot ;;
+    history) cmd_history "${2:-180}" ;;
+    mode) cmd_mode "${2:-}" ;;
+    screen_off) cmd_screen_off "${2:-}" ;;
+    auto) cmd_auto "${2:-}" ;;
+    set) cmd_set "${2:-}" "${3:-}" ;;
+    engine) cmd_engine "${2:-}" ;;
+    rule) cmd_rule "${2:-}" "${3:-}" "${4:-}" ;;
+    rules) cmd_rules ;;
+    games) cmd_games ;;
+    installed) cmd_installed ;;
+    addgame) cmd_addgame "${2:-}" "${3:-}" ;;
+    delgame) cmd_delgame "${2:-}" ;;
+    caps) cmd_caps ;;
+    tunables) cmd_tunables ;;
+    tune) cmd_tune "${2:-}" "${3:-}" ;;
+    diag) cmd_diag ;;
+    logs) cmd_logs "${2:-80}" ;;
+    logline) cmd_logline "${2:-}" "${3:-}" "${4:-}" ;;
+    clearlog)
+        : > "$LOG" 2>/dev/null
+        printf 'ok\tclearlog\n' ;;
+    backup) cmd_backup ;;
+    import) cmd_import ;;
+    device) cmd_device ;;
+    restore_boot) cmd_engine off ;;
+    *) fail "未知命令：${1:-空}" ;;
+esac

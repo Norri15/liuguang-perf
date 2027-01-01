@@ -1,0 +1,90 @@
+# 流光 · 性能调度 —— 属性别名表（可选提示，最终以拓扑指纹为准）
+# 格式：关键词<TAB>SoC 配置名；对 ro.board.platform / ro.soc.model / ro.product.board /
+# ro.hardware 拼接后的小写字符串做子串匹配，命中即停，所以更具体的关键词写在前面。
+
+# ---- 高通（型号关键词最可靠，按新旧排序）----
+sm8850	sdm8e6
+sm8750	sdm8elite
+sm8650	sdm8g3
+pineapple	sdm8g3
+sm8550	sdm8g2
+kalama	sdm8g2
+sm8475	sdm8g1+
+sm8450	sdm8g1
+taro	sdm8g1
+sm8635	sdm8sgen3
+manila	sdm8sgen3
+sm7675	sdm7+g3
+sm7550	sdm7g3
+sm7475	sdm7g2p
+sm8250-ac	sdm870
+sm8250	sdm865
+sm8350	sdm888
+sm7325	sdm778
+sm7350	sdm780
+sm7250	sdm765
+sm7150	sdm730
+msmnile	sdm855
+sm8150	sdm855
+msm8998	sdm835
+msm8996	sdm820
+sdm660	sdm660
+sdm636	sdm660
+trinket	sdm665
+bengal	sdm680
+holi	sdm695
+msm8953	sdm625
+msm8937	sdm439
+msm8916	sdm616
+msm8939	sdm616
+msm8952	sdm653
+msm8976	sdm653
+
+# ---- 联发科（只列型号无歧义的）----
+mt6991	mtd9400
+mt6989	mtd9300
+mt6985	mtd9200
+mt6983	mtd9000
+mt6893	mtd1200
+mt6889	mtd1200
+mt6885	mtd1000
+mt6789	mtg99
+mt6785	mtg90t
+mt6833	mtd7000
+mt6835	mtd7300
+
+# ---- 麒麟（变体写在基础型号前面）----
+kirin9050	kirin9050
+kirin9030	kirin9030
+kirin9020	kirin9020
+kirin9010	kirin9010
+kirin9000s	kirin9000s
+kirin9000e	kirin9000
+kirin9000	kirin9000
+kirin990	kirin990
+kirin980	kirin980
+kirin970	kirin970
+kirin960	kirin960
+kirin955	kirin955
+kirin710	kirin710
+
+# ---- 三星 Exynos / 谷歌 Tensor / 玄戒 ----
+exynos2200	e2200
+exynos2100	e2100
+exynos2400	e2400
+exynos2500	e2500
+exynos2600	e2600
+exynos1080	e1080
+exynos1380	e1380
+exynos1480	e1480
+exynos1580	e1580
+exynos9810	e9810
+exynos9820	e9820
+exynos2700	exynos2700
+gs101	gs101
+gs201	gs201
+gs301	gs301
+gs401	gs401
+gs501	gs501
+xring_o3	xring_o3
+xring_o1	xring_o1
