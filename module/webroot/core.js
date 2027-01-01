@@ -10,7 +10,7 @@
 
   const CONTROL = '/data/adb/modules/liuguang_perf/script/control.sh';
   const MODES = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
-  const FLAGS = ['burst', 'battery_guard', 'thermal_guard', 'threads', 'display_oc', 'display_pin'];
+  const FLAGS = ['burst', 'battery_guard', 'thermal_guard', 'threads', 'display_oc', 'display_pin', 'tempwall'];
   const TUNE_KEYS = ['load_hi', 'load_mid', 'load_low', 'idle_ticks', 'batt_low', 'burst_sec'];
   let seq = 0;
 
@@ -96,6 +96,14 @@
       if (args.length !== 2 || TUNE_KEYS.indexOf(args[0]) === -1) throw new Error('未知调参项');
       if (!validUint(args[1], 0, 999)) throw new Error('无效的数值');
       return base + 'tune ' + args[0] + ' ' + String(Number(args[1]));
+    }
+    if (action === 'tempwall') {
+      if (args.length === 1 && args[0] === 'reset') return base + 'tempwall reset';
+      if (args.length === 2 && ['l1', 'l2', 'l3', 'l4'].indexOf(args[0]) !== -1) {
+        if (!validUint(args[1], 30, 110)) throw new Error('温度需在 30–110℃ 之间');
+        return base + 'tempwall ' + args[0] + ' ' + String(Number(args[1]));
+      }
+      throw new Error('无效的温度墙指令');
     }
     if (action === 'threads') {
       if (args.length === 1 && (args[0] === 'on' || args[0] === 'off' || args[0] === 'clear' || args[0] === 'info')) {

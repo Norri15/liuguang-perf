@@ -29,7 +29,15 @@
   var MODE_ORDER = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
   var SCREEN_OFF_MODES = ['powersave', 'balance', 'performance'];
 
-  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率' };
+  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率', tempwall: '自定义温度墙' };
+
+  // 性能系（性能 / 极速 / 狂暴）自定义温度墙四档阈值
+  var TEMPWALLS = [
+    { key: 'l1', label: 'L1 轻度收紧', desc: '达到该温度开始一级收紧（性能 / 极速 ×90%，狂暴 ×95%）。', min: 35, max: 95, def: 84 },
+    { key: 'l2', label: 'L2 中度收紧', desc: '二级收紧（性能 / 极速 ×80%，狂暴 ×88%）。', min: 40, max: 100, def: 88 },
+    { key: 'l3', label: 'L3 重度收紧', desc: '三级收紧（性能 / 极速 ×70%，狂暴 ×78%）。', min: 45, max: 105, def: 92 },
+    { key: 'l4', label: 'L4 温度墙', desc: '最严档（性能 / 极速 ×55%，狂暴 ×60%），触碰后尽快降温。', min: 50, max: 110, def: 95 }
+  ];
 
   var TUNERS = [
     { key: 'load_hi', label: '升极速阈值', desc: 'CPU 负载连续两拍 ≥ 该百分比时，自动调频升到「极速」。', min: 50, max: 95, step: 1, unit: '%' },
@@ -318,6 +326,12 @@
         '<input type="range" id="tr-' + t.key + '" data-tune="' + t.key + '" min="' + t.min + '" max="' + t.max + '" step="' + t.step + '" value="' + t.min + '" aria-label="' + esc(t.label) + '"></div>';
     }).join('');
 
+    $('tempwall-list').innerHTML = TEMPWALLS.map(function (t) {
+      return '<div class="tuner"><div class="tuner-head"><b>' + esc(t.label) + '</b><output id="twv-' + t.key + '">—</output></div>' +
+        '<p>' + esc(t.desc) + '</p>' +
+        '<input type="range" id="tw-' + t.key + '" data-tempwall="' + t.key + '" min="' + t.min + '" max="' + t.max + '" step="1" value="' + t.def + '" aria-label="' + esc(t.label) + '"></div>';
+    }).join('');
+
     $('screen-off').innerHTML = SCREEN_OFF_MODES.map(function (m) {
       return '<option value="' + m + '">' + meta(m).name + ' · ' + meta(m).desc + '</option>';
     }).join('');
@@ -365,7 +379,8 @@
       thermal_guard: st.thermal_guard === 'on' ? 'on' : 'off',
       threads: st.threads === 'on' ? 'on' : 'off',
       display_oc: st.display_oc === 'on' ? 'on' : 'off',
-      display_pin: st.display_pin === 'on' ? 'on' : 'off'
+      display_pin: st.display_pin === 'on' ? 'on' : 'off',
+      tempwall: st.tempwall === 'on' ? 'on' : 'off'
     };
     var toggles = document.querySelectorAll('[data-toggle]');
     for (var j = 0; j < toggles.length; j++) {
@@ -495,6 +510,24 @@
       if (v === undefined) v = t.min;
       inp.value = String(v);
       out.textContent = tuneDisplay(t.key, v);
+      var fill = ((v - t.min) / (t.max - t.min)) * 100;
+      inp.style.setProperty('--fill', Math.max(0, Math.min(100, fill)).toFixed(1) + '%');
+      inp.disabled = S.demo;
+    });
+
+    // 温度墙
+    var twOn = S.status.tempwall === 'on';
+    $('tempwall-pill').textContent = twOn ? '自定义生效中' : '内置默认';
+    $('tempwall-pill').className = 'pill' + (twOn ? ' leaf-pill' : '');
+    TEMPWALLS.forEach(function (t) {
+      var inp = $('tw-' + t.key);
+      var out = $('twv-' + t.key);
+      if (!inp) return;
+      var raw = S.status['tempwall_' + t.key];
+      var v = Number(raw);
+      if (raw === undefined || raw === '' || !isFinite(v)) v = t.def;
+      inp.value = String(v);
+      out.textContent = v + '℃';
       var fill = ((v - t.min) / (t.max - t.min)) * 100;
       inp.style.setProperty('--fill', Math.max(0, Math.min(100, fill)).toFixed(1) + '%');
       inp.disabled = S.demo;
@@ -787,6 +820,34 @@
       act(function () { return run('tune', [key, v]); }, '已保存：' + tuneDisplay(key, v));
     });
 
+    // 温度墙滑块
+    $('tempwall-list').addEventListener('input', function (ev) {
+      var inp = ev.target.closest ? ev.target.closest('input[data-tempwall]') : null;
+      if (!inp) return;
+      var key = inp.getAttribute('data-tempwall');
+      var v = Number(inp.value);
+      var metaW = null;
+      for (var i = 0; i < TEMPWALLS.length; i++) if (TEMPWALLS[i].key === key) metaW = TEMPWALLS[i];
+      if (!metaW) return;
+      $('twv-' + key).textContent = v + '℃';
+      inp.style.setProperty('--fill', (((v - metaW.min) / (metaW.max - metaW.min)) * 100).toFixed(1) + '%');
+    });
+
+    $('tempwall-list').addEventListener('change', function (ev) {
+      var inp = ev.target.closest ? ev.target.closest('input[data-tempwall]') : null;
+      if (!inp) return;
+      var key = inp.getAttribute('data-tempwall');
+      var v = Number(inp.value);
+      var metaW = null;
+      for (var i = 0; i < TEMPWALLS.length; i++) if (TEMPWALLS[i].key === key) metaW = TEMPWALLS[i];
+      act(function () { return run('tempwall', [key, v]); }, '已保存：' + (metaW ? metaW.label : key) + ' = ' + v + '℃');
+    });
+
+    $('tempwall-reset').addEventListener('click', function () {
+      if (S.demo) { toast('只读预览：未检测到 KernelSU 桥接，无法执行操作', 'err'); return; }
+      act(function () { return run('tempwall', ['reset']); }, '温度墙已恢复默认 84/88/92/95℃');
+    });
+
     // 线程调度：策略切换
     $('thread-strategy').addEventListener('click', function (ev) {
       var btn = ev.target.closest ? ev.target.closest('[data-tstrategy]') : null;
@@ -882,10 +943,11 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.1.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20', daemon: 'running',
+      version: 'v1.2.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
       screen_off_mode: 'powersave', heartbeat: '0', now: '0',
+      tempwall: 'off', tempwall_l1: '84', tempwall_l2: '88', tempwall_l3: '92', tempwall_l4: '95',
       threads: 'off', threads_strategy: 'smart', threads_bound: '0', threads_pkg: '-', threads_supported: '1',
       display_oc: 'off', display_hz: 'auto', display_pin: 'on', display_sf: 'off',
       display_modes: '60 90 120', display_stock_max: '120', display_target: '120', display_peak: '120', display_min: '60',
@@ -955,7 +1017,7 @@
       { section: 'device', label: '系统', value: 'Android 16（SDK 36）' }, { section: 'device', label: '内核', value: '6.1.75-android15' },
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.1.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.2.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }

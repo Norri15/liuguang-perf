@@ -438,7 +438,14 @@ do_tick() {
         COOL=0
     fi
     if flag_on thermal_guard && [ "$TEMP" -gt 0 ] 2>/dev/null; then
-        tk_tgt=$(target_level "$WANT" "$TEMP")
+        # 温度墙：自定义阈值仅作用于性能系（性能 / 极速 / 狂暴）；均衡 / 省电保持内置阈值
+        tk_custom=0
+        case "$WANT" in performance|fast|crazy) tempwall_on && tk_custom=1 ;; esac
+        if [ "$tk_custom" = 1 ]; then
+            tk_tgt=$(tempwall_target "$TEMP")
+        else
+            tk_tgt=$(target_level "$WANT" "$TEMP")
+        fi
         if [ "$tk_tgt" -gt "$LEVEL" ] 2>/dev/null; then
             if [ "$TEMP" -ge 90 ] 2>/dev/null; then
                 LEVEL=$((LEVEL + 2))
@@ -448,7 +455,11 @@ do_tick() {
             [ "$LEVEL" -gt 4 ] && LEVEL=4
             COOL=0
         elif [ "$tk_tgt" -lt "$LEVEL" ] 2>/dev/null; then
-            tk_trig=$(level_trigger "$WANT" "$LEVEL")
+            if [ "$tk_custom" = 1 ]; then
+                tk_trig=$(tempwall_trigger "$LEVEL")
+            else
+                tk_trig=$(level_trigger "$WANT" "$LEVEL")
+            fi
             if [ "$TEMP" -le $((tk_trig - 3)) ] 2>/dev/null; then
                 COOL=$((COOL + 1))
                 if [ "$COOL" -ge 3 ]; then

@@ -51,6 +51,8 @@ ensure_defaults() {
     done
     [ -f "$CONF/threads" ] || conf_set threads off
     [ -f "$CONF/threads_strategy" ] || conf_set threads_strategy smart
+    [ -f "$CONF/tempwall" ] || conf_set tempwall off
+    [ -f "$CONF/tempwall.conf" ] || tempwall_write_all "$(tempwall_default l1)" "$(tempwall_default l2)" "$(tempwall_default l3)" "$(tempwall_default l4)"
     [ -f "$CONF/display_oc" ] || conf_set display_oc off
     [ -f "$CONF/display_hz" ] || conf_set display_hz auto
     [ -f "$CONF/display_pin" ] || conf_set display_pin on
@@ -278,6 +280,11 @@ cmd_status() {
     printf 'threads_bound\t%s\n' "$cs_thr_bound"
     printf 'threads_pkg\t%s\n' "$cs_thr_pkg"
     printf 'threads_supported\t%s\n' "$(command -v taskset >/dev/null 2>&1 && printf 1 || printf 0)"
+    printf 'tempwall\t%s\n' "$(conf_get tempwall off)"
+    printf 'tempwall_l1\t%s\n' "$(tempwall_val l1)"
+    printf 'tempwall_l2\t%s\n' "$(tempwall_val l2)"
+    printf 'tempwall_l3\t%s\n' "$(tempwall_val l3)"
+    printf 'tempwall_l4\t%s\n' "$(tempwall_val l4)"
     printf 'display_oc\t%s\n' "$(conf_get display_oc off)"
     printf 'display_hz\t%s\n' "$(conf_get display_hz auto)"
     printf 'display_pin\t%s\n' "$(conf_get display_pin on)"
@@ -391,7 +398,7 @@ cmd_auto() {
 cmd_set() {
     cs_k=$1
     cs_v=$2
-    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
+    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
     case "$cs_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
     conf_set "$cs_k" "$cs_v" || fail "写入 $cs_k 失败"
     case "$cs_k" in
@@ -715,6 +722,43 @@ cmd_display() {
     esac
 }
 
+# ---------- 温度墙调整 ----------
+cmd_tempwall() {
+    cw_k=${1:-}
+    cw_v=${2:-}
+    cw_1=$(tempwall_val l1); cw_2=$(tempwall_val l2); cw_3=$(tempwall_val l3); cw_4=$(tempwall_val l4)
+    case "$cw_k" in
+        reset)
+            cw_1=$(tempwall_default l1); cw_2=$(tempwall_default l2)
+            cw_3=$(tempwall_default l3); cw_4=$(tempwall_default l4)
+            tempwall_write_all "$cw_1" "$cw_2" "$cw_3" "$cw_4" || fail "写入温度墙失败"
+            lg_log info control "温度墙已恢复默认 ${cw_1}/${cw_2}/${cw_3}/${cw_4}℃"
+            run_tick_quiet
+            printf 'ok\ttempwall\treset\n'
+            return 0 ;;
+        l1|l2|l3|l4) ;;
+        *) fail "usage: tempwall l1|l2|l3|l4 <℃> | reset" ;;
+    esac
+    case "$cw_v" in ''|*[!0-9]*) fail "温度必须是整数（℃）" ;; esac
+    case "$cw_k" in
+        l1) cw_1=$cw_v ;;
+        l2) cw_2=$cw_v ;;
+        l3) cw_3=$cw_v ;;
+        l4) cw_4=$cw_v ;;
+    esac
+    if [ "$cw_1" -lt 30 ] 2>/dev/null || [ "$cw_4" -gt 110 ] 2>/dev/null; then
+        fail "温度墙范围：30 ≤ L1 < L2 < L3 < L4 ≤ 110℃"
+    fi
+    if [ "$cw_1" -gt "$cw_2" ] || [ "$cw_2" -gt "$cw_3" ] || [ "$cw_3" -gt "$cw_4" ] ||
+       [ $((cw_2 - cw_1)) -lt 2 ] || [ $((cw_3 - cw_2)) -lt 2 ] || [ $((cw_4 - cw_3)) -lt 2 ]; then
+        fail "温度墙需递增且相邻档至少相差 2℃：L1=${cw_1} L2=${cw_2} L3=${cw_3} L4=${cw_4}"
+    fi
+    tempwall_write_all "$cw_1" "$cw_2" "$cw_3" "$cw_4" || fail "写入温度墙失败"
+    lg_log info control "温度墙 L1/L2/L3/L4 = ${cw_1}/${cw_2}/${cw_3}/${cw_4}℃"
+    run_tick_quiet
+    printf 'ok\ttempwall\t%s\t%s\n' "$cw_k" "$cw_v"
+}
+
 # ---------- 诊断 ----------
 cmd_diag() {
     di_now=$(now_epoch)
@@ -817,6 +861,12 @@ cmd_diag() {
     else
         printf 'd\twarn\t备份目录\t无法写入 %s/Download，导出 / 导入不可用\n' "$SDCARD"
     fi
+    # 温度墙
+    if flag_on tempwall; then
+        printf 'd\tok\t温度墙\t自定义性能系 %s/%s/%s/%s℃（性能 / 极速 / 狂暴生效；均衡与省电保持内置阈值）\n' "$(tempwall_val l1)" "$(tempwall_val l2)" "$(tempwall_val l3)" "$(tempwall_val l4)"
+    else
+        printf 'd\tok\t温度墙\t内置分模式阈值：性能系 84/88/92/95℃，均衡 70/75/80/85℃，省电 66/70/75/80℃\n'
+    fi
     # 线程调度
     di_tsup=0; command -v taskset >/dev/null 2>&1 && di_tsup=1
     di_tinfo=$(sh "$THREADS_SCRIPT" info 2>/dev/null)
@@ -879,6 +929,11 @@ cmd_backup() {
         printf 'burst=%s\n' "$(conf_get burst on)"
         printf 'battery_guard=%s\n' "$(conf_get battery_guard on)"
         printf 'thermal_guard=%s\n' "$(conf_get thermal_guard on)"
+        printf 'tempwall=%s\n' "$(conf_get tempwall off)"
+        printf 'tempwall_l1=%s\n' "$(tempwall_val l1)"
+        printf 'tempwall_l2=%s\n' "$(tempwall_val l2)"
+        printf 'tempwall_l3=%s\n' "$(tempwall_val l3)"
+        printf 'tempwall_l4=%s\n' "$(tempwall_val l4)"
         printf 'threads=%s\n' "$(conf_get threads off)"
         printf 'threads_strategy=%s\n' "$(conf_get threads_strategy smart)"
         printf 'display_oc=%s\n' "$(conf_get display_oc off)"
@@ -918,6 +973,7 @@ cmd_import() {
     ci_sec=
     ci_enabled= ci_auto= ci_burst= ci_bg= ci_tg= ci_manual= ci_screen=
     ci_threads= ci_tstrat= ci_doc= ci_dhz= ci_dpin= ci_dsf=
+    ci_tw= ci_twl1= ci_twl2= ci_twl3= ci_twl4=
     ci_hi= ci_mid= ci_low= ci_idle= ci_batt= ci_burst_sec=
     ci_rules="$RUNTIME/.import.rules.$$"
     ci_custom="$RUNTIME/.import.custom.$$"
@@ -940,7 +996,7 @@ cmd_import() {
             flags)
                 ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
                 case "$ci_k" in
-                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin)
+                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall)
                         case "$ci_v" in on|off) ;; *) fail "备份中的开关值无效：$ci_k=$ci_v" ;; esac ;;
                 esac
                 case "$ci_k" in
@@ -950,6 +1006,15 @@ cmd_import() {
                     battery_guard) ci_bg=$ci_v ;;
                     thermal_guard) ci_tg=$ci_v ;;
                     threads) ci_threads=$ci_v ;;
+                    tempwall) ci_tw=$ci_v ;;
+                    tempwall_l1|tempwall_l2|tempwall_l3|tempwall_l4)
+                        valid_uint "$ci_v" && [ "$ci_v" -ge 30 ] && [ "$ci_v" -le 110 ] || fail "备份中的温度墙无效：$ci_k=$ci_v"
+                        case "$ci_k" in
+                            tempwall_l1) ci_twl1=$ci_v ;;
+                            tempwall_l2) ci_twl2=$ci_v ;;
+                            tempwall_l3) ci_twl3=$ci_v ;;
+                            tempwall_l4) ci_twl4=$ci_v ;;
+                        esac ;;
                     threads_strategy)
                         case "$ci_v" in smart|prime) ;; *) fail "备份中的线程策略无效：$ci_v" ;; esac
                         ci_tstrat=$ci_v ;;
@@ -1006,6 +1071,15 @@ cmd_import() {
         rm -f "$ci_rules" "$ci_custom"
         fail "备份中的阈值不满足：轻载回落(${cur_low}) < 升性能(${cur_mid}) ≤ 升极速(${cur_hi})"
     fi
+    cur_tw1=${ci_twl1:-$(tempwall_val l1)}
+    cur_tw2=${ci_twl2:-$(tempwall_val l2)}
+    cur_tw3=${ci_twl3:-$(tempwall_val l3)}
+    cur_tw4=${ci_twl4:-$(tempwall_val l4)}
+    if [ "$cur_tw1" -lt 30 ] || [ "$cur_tw4" -gt 110 ] || [ "$cur_tw1" -ge "$cur_tw2" ] || [ "$cur_tw2" -ge "$cur_tw3" ] || [ "$cur_tw3" -ge "$cur_tw4" ] ||
+       [ $((cur_tw2 - cur_tw1)) -lt 2 ] || [ $((cur_tw3 - cur_tw2)) -lt 2 ] || [ $((cur_tw4 - cur_tw3)) -lt 2 ]; then
+        rm -f "$ci_rules" "$ci_custom"
+        fail "备份中的温度墙需递增且相邻档至少相差 2℃：${cur_tw1}/${cur_tw2}/${cur_tw3}/${cur_tw4}"
+    fi
 
     ensure_defaults
     [ -n "$ci_enabled" ] && conf_set enabled "$ci_enabled"
@@ -1021,6 +1095,8 @@ cmd_import() {
     [ -n "$ci_dhz" ] && conf_set display_hz "$ci_dhz"
     [ -n "$ci_dpin" ] && conf_set display_pin "$ci_dpin"
     [ -n "$ci_dsf" ] && conf_set display_sf "$ci_dsf"
+    [ -n "$ci_tw" ] && conf_set tempwall "$ci_tw"
+    tempwall_write_all "$cur_tw1" "$cur_tw2" "$cur_tw3" "$cur_tw4" || :
     tune_write_all "$cur_hi" "$cur_mid" "$cur_low" "${ci_idle:-$(tune_get idle_ticks)}" \
         "${ci_batt:-$(tune_get batt_low)}" "${ci_burst_sec:-$(tune_get burst_sec)}"
 
@@ -1092,6 +1168,7 @@ case "$1" in
     tune) cmd_tune "${2:-}" "${3:-}" ;;
     threads) cmd_threads "${2:-info}" "${3:-}" ;;
     display) cmd_display "${2:-info}" "${3:-}" ;;
+    tempwall) cmd_tempwall "${2:-}" "${3:-}" ;;
     diag) cmd_diag ;;
     logs) cmd_logs "${2:-80}" ;;
     logline) cmd_logline "${2:-}" "${3:-}" "${4:-}" ;;

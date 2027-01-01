@@ -528,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.1.0"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.2.0"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -743,6 +743,120 @@ sed 's/^threads_strategy=.*/threads_strategy=turbo/' "$WORK/good_backup.conf" > 
 ctrl import >/dev/null 2>&1
 ck_fail $? "拒绝非法线程策略备份"
 ck_contains "非法备份不改线程策略" "$(ctrl status)" "threads_strategy${TAB}smart"
+
+# =====================================================================
+# 8. 温度墙调整（自定义性能系阈值）
+# =====================================================================
+printf '== 8. 温度墙调整 ==\n'
+fresh_init
+st=$(ctrl status)
+ck_contains "tempwall 默认关闭" "$st" "tempwall${TAB}off"
+ck_contains "温度墙默认 L1=84" "$st" "tempwall_l1${TAB}84"
+ck_contains "温度墙默认 L2=88" "$st" "tempwall_l2${TAB}88"
+ck_contains "温度墙默认 L3=92" "$st" "tempwall_l3${TAB}92"
+ck_contains "温度墙默认 L4=95" "$st" "tempwall_l4${TAB}95"
+ck_contains "diag 温度墙项" "$(ctrl diag)" "d${TAB}ok${TAB}温度墙${TAB}内置分模式阈值"
+
+ctrl tempwall l1 80 >/dev/null 2>&1
+ck_ok $? "tempwall l1 80"
+ck_contains "L1 已更新为 80" "$(ctrl status)" "tempwall_l1${TAB}80"
+ctrl tempwall l2 82 >/dev/null 2>&1
+ck_ok $? "tempwall l2 82（与 L1 差 2℃）"
+ck_contains "L2 已更新为 82" "$(ctrl status)" "tempwall_l2${TAB}82"
+ctrl tempwall l2 81 >/dev/null 2>&1
+ck_fail $? "拒绝与 L1 差距不足 2℃ 的 L2"
+ck_contains "非法 L2 不改配置" "$(ctrl status)" "tempwall_l2${TAB}82"
+ctrl tempwall l1 29 >/dev/null 2>&1
+ck_fail $? "拒绝低于 30℃ 的 L1"
+ctrl tempwall l4 111 >/dev/null 2>&1
+ck_fail $? "拒绝高于 110℃ 的 L4"
+ctrl tempwall l3 96 >/dev/null 2>&1
+ck_fail $? "拒绝超过 L4 的 L3"
+ctrl tempwall l9 80 >/dev/null 2>&1
+ck_fail $? "拒绝未知温度墙档位"
+ctrl tempwall l1 abc >/dev/null 2>&1
+ck_fail $? "拒绝非数字温度"
+out=$(ctrl tempwall reset 2>&1)
+ck_contains "tempwall reset ok" "$out" "ok${TAB}tempwall${TAB}reset"
+st=$(ctrl status)
+ck_contains "reset 后 L1=84" "$st" "tempwall_l1${TAB}84"
+ck_contains "reset 后 L4=95" "$st" "tempwall_l4${TAB}95"
+
+# 自定义 70/74/78/82 在性能档生效（逐级收紧 + 3℃ 回差）
+fresh_init
+ctrl tempwall l1 70 >/dev/null 2>&1
+ctrl tempwall l2 74 >/dev/null 2>&1
+ctrl tempwall l3 78 >/dev/null 2>&1
+ctrl tempwall l4 82 >/dev/null 2>&1
+ctrl set tempwall on >/dev/null 2>&1
+ck_ok $? "tempwall on"
+ck_contains "status tempwall=on" "$(ctrl status)" "tempwall${TAB}on"
+ctrl mode performance >/dev/null 2>&1
+set_temp 69; tick_quiet
+ck_contains "69℃ 未触发温度墙" "$(ctrl status)" "thermal_level${TAB}0"
+ck_contains "69℃ 系数 100" "$(ctrl status)" "applied_pct${TAB}100"
+set_temp 70; tick_quiet
+ck_contains "70℃ 触发 L1" "$(ctrl status)" "thermal_level${TAB}1"
+ck_contains "L1 系数 90" "$(ctrl status)" "applied_pct${TAB}90"
+set_temp 74; tick_quiet
+ck_contains "74℃ 触发 L2" "$(ctrl status)" "thermal_level${TAB}2"
+ck_contains "L2 系数 80" "$(ctrl status)" "applied_pct${TAB}80"
+set_temp 78; tick_quiet
+ck_contains "78℃ 触发 L3" "$(ctrl status)" "thermal_level${TAB}3"
+ck_contains "L3 系数 70" "$(ctrl status)" "applied_pct${TAB}70"
+set_temp 82; tick_quiet
+ck_contains "82℃ 触发 L4" "$(ctrl status)" "thermal_level${TAB}4"
+ck_contains "L4 系数 55" "$(ctrl status)" "applied_pct${TAB}55"
+set_temp 79; tick_quiet; tick_quiet
+ck_contains "回差未满 3 拍保持 L4" "$(ctrl status)" "thermal_level${TAB}4"
+tick_quiet
+ck_contains "3 拍后回落到 L3" "$(ctrl status)" "thermal_level${TAB}3"
+ck_contains "回落 L3 系数 70" "$(ctrl status)" "applied_pct${TAB}70"
+
+# 自定义温度墙不影响均衡 / 省电的内置阈值
+fresh_init
+ctrl tempwall l1 70 >/dev/null 2>&1
+ctrl tempwall l2 74 >/dev/null 2>&1
+ctrl tempwall l3 78 >/dev/null 2>&1
+ctrl tempwall l4 82 >/dev/null 2>&1
+ctrl set tempwall on >/dev/null 2>&1
+ctrl mode balance >/dev/null 2>&1
+set_temp 83; tick_quiet; tick_quiet; tick_quiet
+ck_contains "均衡 83℃ 按内置阈值只到 L3" "$(ctrl status)" "thermal_level${TAB}3"
+ck_contains "均衡 L3 系数 55" "$(ctrl status)" "applied_pct${TAB}55"
+ctrl mode performance >/dev/null 2>&1
+tick_quiet; tick_quiet; tick_quiet
+ck_contains "性能档 83℃ 命中自定义 L4" "$(ctrl status)" "thermal_level${TAB}4"
+
+# 备份 / 导入温度墙
+fresh_init
+ctrl tempwall l1 76 >/dev/null 2>&1
+ctrl tempwall l2 80 >/dev/null 2>&1
+ctrl tempwall l3 84 >/dev/null 2>&1
+ctrl tempwall l4 88 >/dev/null 2>&1
+ctrl set tempwall on >/dev/null 2>&1
+ctrl backup >/dev/null 2>&1
+bk=$(cat "$WORK/sd/Download/liuguang_perf_backup.conf" 2>/dev/null)
+ck_contains "备份含 tempwall=on" "$bk" "tempwall=on"
+ck_contains "备份含 tempwall_l1=76" "$bk" "tempwall_l1=76"
+ck_contains "备份含 tempwall_l4=88" "$bk" "tempwall_l4=88"
+ctrl tempwall reset >/dev/null 2>&1
+ctrl set tempwall off >/dev/null 2>&1
+out=$(ctrl import 2>&1)
+ck_contains "导入温度墙 ok" "$out" "ok${TAB}import"
+st=$(ctrl status)
+ck_contains "导入恢复 tempwall=on" "$st" "tempwall${TAB}on"
+ck_contains "导入恢复 L1=76" "$st" "tempwall_l1${TAB}76"
+ck_contains "导入恢复 L4=88" "$st" "tempwall_l4${TAB}88"
+cp "$WORK/sd/Download/liuguang_perf_backup.conf" "$WORK/tw_good.conf"
+sed 's/^tempwall_l4=.*/tempwall_l4=120/' "$WORK/tw_good.conf" > "$WORK/sd/Download/liuguang_perf_backup.conf"
+ctrl import >/dev/null 2>&1
+ck_fail $? "拒绝越界温度墙备份"
+ck_contains "非法温度墙备份不改配置" "$(ctrl status)" "tempwall_l4${TAB}88"
+sed 's/^tempwall_l2=.*/tempwall_l2=85/' "$WORK/tw_good.conf" > "$WORK/sd/Download/liuguang_perf_backup.conf"
+ctrl import >/dev/null 2>&1
+ck_fail $? "拒绝打乱顺序的温度墙备份"
+ck_contains "乱序温度墙备份不改配置" "$(ctrl status)" "tempwall_l2${TAB}80"
 
 # =====================================================================
 # 汇总

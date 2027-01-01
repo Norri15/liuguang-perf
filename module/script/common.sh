@@ -272,6 +272,63 @@ level_pct() { # mode level
     esac
 }
 
+# ---------- 温度墙（性能系自定义阈值） ----------
+# conf/tempwall = on/off；conf/tempwall.conf = l1..l4（℃）。仅对 performance / fast / crazy 生效，
+# 均衡与省电始终使用内置分模式阈值（70/75/80/85 与 66/70/75/80）。
+tempwall_default() {
+    case "$1" in
+        l1) printf '84' ;;
+        l2) printf '88' ;;
+        l3) printf '92' ;;
+        l4) printf '95' ;;
+        *) printf '0' ;;
+    esac
+}
+
+tempwall_get() { # key
+    twg_v=
+    if [ -f "$CONF/tempwall.conf" ]; then
+        while IFS='=' read -r twg_k twg_v2; do
+            if [ "$twg_k" = "$1" ]; then twg_v=$twg_v2; break; fi
+        done < "$CONF/tempwall.conf"
+    fi
+    printf '%s' "$twg_v"
+}
+
+tempwall_val() { # key → 合法整数（缺失回退默认）
+    twv=$(tempwall_get "$1")
+    case "$twv" in ''|*[!0-9]*) twv=$(tempwall_default "$1") ;; esac
+    printf '%s' "$twv"
+}
+
+tempwall_write_all() { # l1 l2 l3 l4
+    [ -d "$CONF" ] || mkdir -p "$CONF" 2>/dev/null || return 1
+    printf 'l1=%s\nl2=%s\nl3=%s\nl4=%s\n' "$1" "$2" "$3" "$4" > "$CONF/.tempwall.conf.tmp" 2>/dev/null || return 1
+    mv -f "$CONF/.tempwall.conf.tmp" "$CONF/tempwall.conf" 2>/dev/null || return 1
+    chmod 0600 "$CONF/tempwall.conf" 2>/dev/null
+    return 0
+}
+
+tempwall_on() { flag_on tempwall; }
+
+# 温度 → 自定义档位 0..4
+tempwall_target() { # temp
+    tw_t=$1
+    tw_l1=$(tempwall_val l1) tw_l2=$(tempwall_val l2) tw_l3=$(tempwall_val l3) tw_l4=$(tempwall_val l4)
+    if [ "$tw_t" -ge "$tw_l4" ] 2>/dev/null; then printf '4'
+    elif [ "$tw_t" -ge "$tw_l3" ] 2>/dev/null; then printf '3'
+    elif [ "$tw_t" -ge "$tw_l2" ] 2>/dev/null; then printf '2'
+    elif [ "$tw_t" -ge "$tw_l1" ] 2>/dev/null; then printf '1'
+    else printf '0'; fi
+}
+
+tempwall_trigger() { # level → 触发温度（用于 3℃ 回差）
+    case "$1" in
+        1|2|3|4) tempwall_val "l$1" ;;
+        *) printf '999' ;;
+    esac
+}
+
 # 没有 SoC 功耗模型时的通用百分比上限。
 generic_pct() {
     case "$1" in

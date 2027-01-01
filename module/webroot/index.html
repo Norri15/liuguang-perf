@@ -185,6 +185,17 @@
           <div id="tuner-list"></div>
         </article>
 
+        <article class="card" id="tempwall-card">
+          <div class="card-head"><h3>温度墙调整</h3><span class="pill" id="tempwall-pill">内置默认</span></div>
+          <p class="hint">自定义性能系（性能 / 极速 / 狂暴）的温控触发温度：到 L1 开始收紧，逐级到 L4 最严；均衡与省电仍用内置阈值（70/75/80/85 与 66/70/75/80℃）。温控闸门关闭时本页不生效。</p>
+          <div class="switch-row">
+            <div><h3>启用自定义温度墙</h3><p>关闭时使用内置分模式阈值（性能系 84/88/92/95℃）；开启后下方四个滑块即时生效，相邻档至少相差 2℃。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="tempwall" aria-label="自定义温度墙开关"><span></span></button>
+          </div>
+          <div id="tempwall-list"></div>
+          <div class="btn-row"><button id="tempwall-reset" class="btn ghost small" type="button">温度墙恢复默认（84/88/92/95℃）</button></div>
+        </article>
+
         <article class="card" id="threads-card">
           <div class="card-head"><h3>线程调度</h3><span class="pill" id="threads-pill">未开启</span></div>
           <p class="hint">给前台游戏 / 性能向应用的关键线程设置 CPU 亲和性：渲染线程与主逻辑线程优先落到高频簇，减少跨簇迁移。纯 shell + taskset，无原生二进制。</p>
