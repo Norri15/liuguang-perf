@@ -236,8 +236,51 @@ EOF
 [ -f "$LG_TEST_PIDOF/$1" ] && cat "$LG_TEST_PIDOF/$1"
 exit 0
 EOF
+    cat > "$WORK/bin/setprop" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$LG_TEST_SETPROP_LOG"
+exit 0
+EOF
+    cat > "$WORK/bin/busybox" <<'EOF'
+#!/bin/sh
+if [ "$1" = "mount" ] && [ "$2" = "--make-private" ]; then
+    printf 'private %s\n' "$3" >> "$LG_TEST_MOUNT_LOG"
+    exit 0
+fi
+exit 0
+EOF
+    cat > "$WORK/bin/mount" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--bind" ]; then
+    printf '%s\n' "$3" >> "$LG_TEST_MOUNT_STATE"
+    printf 'bind %s %s\n' "$2" "$3" >> "$LG_TEST_MOUNT_LOG"
+    case "$3" in
+        */mi_thermal_alias/*)
+            rm -f "$3"
+            ln -s "$2" "$3" 2>/dev/null || :
+            ;;
+    esac
+    exit 0
+fi
+if [ -s "$LG_TEST_MOUNT_STATE" ]; then
+    while IFS= read -r mt_t; do
+        [ -n "$mt_t" ] && printf 'dummy on %s type none (rw,bind)\n' "$mt_t"
+    done < "$LG_TEST_MOUNT_STATE"
+fi
+exit 0
+EOF
+    cat > "$WORK/bin/umount" <<'EOF'
+#!/bin/sh
+if [ -s "$LG_TEST_MOUNT_STATE" ]; then
+    grep -Fvx -- "$1" "$LG_TEST_MOUNT_STATE" > "$LG_TEST_MOUNT_STATE.tmp" 2>/dev/null
+    mv -f "$LG_TEST_MOUNT_STATE.tmp" "$LG_TEST_MOUNT_STATE" 2>/dev/null
+fi
+printf 'umount %s\n' "$1" >> "$LG_TEST_MOUNT_LOG"
+exit 0
+EOF
     chmod 0755 "$WORK/bin/getprop" "$WORK/bin/dumpsys" "$WORK/bin/pm" "$WORK/bin/settings" \
-        "$WORK/bin/service" "$WORK/bin/taskset" "$WORK/bin/pidof" 2>/dev/null
+        "$WORK/bin/service" "$WORK/bin/taskset" "$WORK/bin/pidof" \
+        "$WORK/bin/setprop" "$WORK/bin/mount" "$WORK/bin/umount" "$WORK/bin/busybox" 2>/dev/null
 
     T=1000
     export LG_MODDIR="$MOD"
@@ -257,6 +300,11 @@ EOF
     export LG_TEST_TASKSET_DIR="$WORK/taskset"
     export LG_TEST_TASKSET_LOG="$WORK/taskset.log"
     export LG_TEST_PIDOF="$WORK/pidof"
+    : > "$WORK/setprop.log"
+    : > "$WORK/mount.log"
+    export LG_TEST_SETPROP_LOG="$WORK/setprop.log"
+    export LG_TEST_MOUNT_LOG="$WORK/mount.log"
+    export LG_TEST_MOUNT_STATE="$WORK/mount.state"
     export PATH="$WORK/bin:$PATH"
 }
 
@@ -528,7 +576,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.3"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.4"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -1191,7 +1239,7 @@ ck_contains "导出含状态段" "$EXP_TXT" "========== 状态"
 ck_contains "导出含 CPUFreq 快照" "$EXP_TXT" "========== CPUFreq 快照"
 ck_contains "导出含厂商限频参数段" "$EXP_TXT" "========== 厂商限频参数"
 ck_contains "导出含温控段" "$EXP_TXT" "========== 温控 cooling_device"
-ck_contains "导出含版本号" "$EXP_TXT" "模块版本：v1.3.3"
+ck_contains "导出含版本号" "$EXP_TXT" "模块版本：v1.3.4"
 ck_contains "导出含 SoC 行" "$EXP_TXT" "SoC：sdm8g3（topology）"
 ck_contains "status 含 mi_active" "$(ctrl status)" "mi_active${TAB}"
 
@@ -1253,6 +1301,130 @@ ck "msm_performance：cpu_max_freq 全部抬到 9999000" "0:9999000 4:9999000 7:
 ck_contains "msm_performance：原值已保存" "$(cat "$WORK/rt/state/mi_orig.tsv" 2>/dev/null)" "0:1996800 4:1996800 7:1958400"
 ctrl set mi_unlock off >/dev/null 2>&1
 ck "msm_performance：关闭兼容恢复原值" "0:1996800 4:1996800 7:1958400" "$(cat "$MSM/cpu_max_freq")"
+
+# =====================================================================
+# 13. mi_thermald CPU 限频接管 / 单实例 / 导出
+# =====================================================================
+printf '== 13. mi_thermald 接管与单实例 ==\n'
+
+# 单实例：已有存活 engine loop 时 run_loop 直接退出，不覆盖 PID、不执行 tick
+fresh_init
+sleep 30 &
+SG_PID=$!
+printf '%s\n' "$SG_PID" > "$WORK/rt/run/engine.pid"
+LG_NOW=$T sh "$MOD/script/engine.sh" loop
+SG_RC=$?
+ck "engine loop 单实例：已有存活 pid 时直接退出" "0" "$SG_RC"
+ck "engine loop 单实例：不覆盖 PIDFILE" "$SG_PID" "$(cat "$WORK/rt/run/engine.pid")"
+ck "engine loop 单实例：不执行 tick" "0" "$([ -f "$WORK/rt/state/heartbeat" ] && echo 1 || echo 0)"
+kill "$SG_PID" 2>/dev/null
+wait "$SG_PID" 2>/dev/null
+
+# 不支持（无 mi_thermald 服务）：不接管
+fresh_init
+mkdir -p "$FX/sys/class/thermal/thermal_message"
+: > "$FX/sys/class/thermal/thermal_message/cpu_limits"
+tick_quiet
+ck "无 mi_thermald 服务：不创建接管挂载" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+ck "无 mi_thermald 服务：状态为 off" "off" "$(ctrl status | grep '^mi_thermal_state' | cut -f2)"
+
+# 支持：属性 running + cpu_limits 节点 → 首拍接管
+fresh_init
+printf 'init.svc.mi_thermald=running\n' >> "$FX/props"
+mkdir -p "$FX/sys/class/thermal/thermal_message"
+: > "$FX/sys/class/thermal/thermal_message/cpu_limits"
+ck_contains "status 识别 mi_thermal_present" "$(ctrl status)" "mi_thermal_present${TAB}1"
+ck_contains "接管前 diag 提示等待首拍" "$(ctrl diag)" "小米温控接管${TAB}检测到 mi_thermald cpu_limits"
+tick_quiet
+ck "首拍接管后状态 active" "active" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck_contains "挂载 dummy 到 cpu_limits" "$(cat "$WORK/mount.state" 2>/dev/null)" "$FX/sys/class/thermal/thermal_message/cpu_limits"
+ck_contains "挂载 dummy 到 policy0 scaling_max_freq" "$(cat "$WORK/mount.state" 2>/dev/null)" "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+ck_contains "挂载 dummy 到 policy7 scaling_max_freq" "$(cat "$WORK/mount.state" 2>/dev/null)" "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"
+ck_contains "挂载真实别名的 cpu_limits" "$(cat "$WORK/mount.state" 2>/dev/null)" "$WORK/rt/run/mi_thermal_alias/cpu_limits"
+ck_contains "挂载真实别名的 policy0" "$(cat "$WORK/mount.state" 2>/dev/null)" "$WORK/rt/run/mi_thermal_alias/policy0.max"
+ck_contains "挂载真实别名的 policy7" "$(cat "$WORK/mount.state" 2>/dev/null)" "$WORK/rt/run/mi_thermal_alias/policy7.max"
+ck_contains "mount --bind 参数正确" "$(cat "$WORK/mount.log")" "bind $WORK/rt/run/thermal_cpu_limits.dummy $FX/sys/class/thermal/thermal_message/cpu_limits"
+ck_contains "别名映射记录 policy0" "$(cat "$WORK/rt/run/mi_thermal_fds.tsv" 2>/dev/null)" "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq${TAB}$WORK/rt/run/mi_thermal_alias/policy0.max"
+ck_contains "别名映射记录 policy7" "$(cat "$WORK/rt/run/mi_thermal_fds.tsv" 2>/dev/null)" "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq${TAB}$WORK/rt/run/mi_thermal_alias/policy7.max"
+ck_contains "接管日志" "$(cat "$WORK/rt/logs/control.log")" "拦截 thermal_message/cpu_limits 与 scaling_max_freq"
+ck_contains "重启 mi_thermald：stop 后 start" "$(cat "$WORK/setprop.log")" "ctl.stop mi_thermald
+ctl.start mi_thermald"
+ck_contains "cpu_limits 写入 cpu0 hwmax" "$(cat "$FX/sys/class/thermal/thermal_message/cpu_limits")" "cpu0 2270000"
+ck_contains "cpu_limits 写入 cpu2 hwmax" "$(cat "$FX/sys/class/thermal/thermal_message/cpu_limits")" "cpu2 3150000"
+ck_contains "cpu_limits 写入 cpu5 hwmax" "$(cat "$FX/sys/class/thermal/thermal_message/cpu_limits")" "cpu5 2960000"
+ck_contains "cpu_limits 写入 cpu7 hwmax" "$(cat "$FX/sys/class/thermal/thermal_message/cpu_limits")" "cpu7 3300000"
+ck_contains "接管日志" "$(ctrl logs 30)" "已接管 mi_thermald CPU 限频"
+ck_contains "status mi_thermal_state=active" "$(ctrl status)" "mi_thermal_state${TAB}active"
+ck_contains "diag 显示已接管 mi_thermald" "$(ctrl diag)" "已接管 mi_thermald CPU 限频"
+ck "接管后引擎正常应用 performance" "performance" "$(cur_mode)"
+sh "$MOD/script/cpu_policy.sh" apply fast 100 >/dev/null 2>&1
+ck "接管后 fast 上限正常写入" "2000000 2600000 2600000 2900000" "$(caps_now)"
+
+# 高温 ≥80℃：归还 mi_thermald；回落 ≤70℃ 重新接管
+: > "$WORK/setprop.log"
+set_temp 82
+tick_quiet
+ck "82℃ 归还后状态 hot" "hot" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck "82℃ 卸载 dummy 与别名" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+ck "82℃ 清理别名目录" "0" "$([ -d "$WORK/rt/run/mi_thermal_alias" ] && echo 1 || echo 0)"
+ck_contains "82℃ 归还日志" "$(ctrl logs 30)" "达到阈值 80℃，已归还 mi_thermald"
+ck_contains "82℃ 后 mi_thermald 重启" "$(cat "$WORK/setprop.log")" "ctl.start mi_thermald"
+ck_contains "diag 显示已归还" "$(ctrl diag)" "已归还 mi_thermald CPU 温控"
+set_temp 74
+tick_quiet
+ck "74℃ 未到回差保持 hot" "hot" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck "74℃ 不重新挂载" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+set_temp 68
+tick_quiet
+ck "68℃ 回落重新接管 active" "active" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck_contains "68℃ 重新挂载 dummy" "$(cat "$WORK/mount.state" 2>/dev/null)" "$FX/sys/class/thermal/thermal_message/cpu_limits"
+ck_contains "68℃ 重新挂载别名" "$(cat "$WORK/mount.state" 2>/dev/null)" "$WORK/rt/run/mi_thermal_alias/policy7.max"
+ck_contains "68℃ 重新接管日志" "$(ctrl logs 30)" "已回落，重新接管 mi_thermald"
+ck_contains "重新接管后 cpu_limits 写入 cpu7" "$(cat "$FX/sys/class/thermal/thermal_message/cpu_limits")" "cpu7 3300000"
+ck_contains "diag 重新显示已接管" "$(ctrl diag)" "已接管 mi_thermald CPU 限频"
+
+# 挂载丢失：下一拍自动重新接管
+rm -f "$WORK/mount.state"
+: > "$WORK/setprop.log"
+tick_quiet
+ck_contains "挂载丢失后重新挂载" "$(cat "$WORK/mount.state" 2>/dev/null)" "$FX/sys/class/thermal/thermal_message/cpu_limits"
+ck_contains "挂载丢失后重建别名" "$(cat "$WORK/mount.state" 2>/dev/null)" "$WORK/rt/run/mi_thermal_alias/policy0.max"
+ck_contains "挂载丢失后重接管日志" "$(ctrl logs 30)" "接管挂载丢失，已重新接管"
+# 接管期间 cpu_policy 经别名写入真实节点
+sh "$MOD/script/cpu_policy.sh" apply fast 100 >/dev/null 2>&1
+ck "别名接管期间 fast 上限写入" "2000000 2600000 2600000 2900000" "$(caps_now)"
+ck "接管期间 scaling_max_freq 实际值" "2000000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+
+# 关闭 mi_unlock：立即清理挂载 / 恢复服务并清空状态
+: > "$WORK/setprop.log"
+ctrl set mi_unlock off >/dev/null 2>&1
+ck "关闭 mi_unlock 清理挂载" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+ck "关闭 mi_unlock 清空状态" "" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck "关闭 mi_unlock 清理别名目录" "0" "$([ -d "$WORK/rt/run/mi_thermal_alias" ] && echo 1 || echo 0)"
+ck_contains "关闭 mi_unlock 已重启 mi_thermald" "$(cat "$WORK/setprop.log")" "ctl.start mi_thermald"
+ck_contains "关闭 mi_unlock diag 警告" "$(ctrl diag)" "小米温控接管${TAB}检测到 mi_thermald 的 thermal_message/cpu_limits，但 mi_unlock=off"
+tick_quiet
+ck "关闭 mi_unlock 后 tick 不挂载" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+ctrl set mi_unlock on >/dev/null 2>&1
+tick_quiet
+ck "重新开启 mi_unlock 后恢复接管" "active" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+
+# 导出日志包含 thermal_message 与接管状态
+EXP3=$(ctrl exportlog 2>&1)
+EXP3_PATH=${EXP3#ok${TAB}exportlog${TAB}}
+EXP3_TXT=$(cat "$EXP3_PATH" 2>/dev/null)
+ck_contains "导出含 thermal_message 段" "$EXP3_TXT" "========== 小米 thermal_message =========="
+ck_contains "导出含 cpu_limits 值" "$EXP3_TXT" "cpu_limits=cpu0 2270000"
+ck_contains "导出含 mi_thermal_state" "$EXP3_TXT" "mi_thermal_state=active"
+
+# cleanup 子命令：卸载 / 恢复服务 / 清理状态 / 日志
+: > "$WORK/setprop.log"
+sh "$MOD/script/mi_thermal.sh" cleanup >/dev/null 2>&1
+ck "cleanup 后状态清空" "" "$(cat "$WORK/rt/state/mi_thermal_state" 2>/dev/null)"
+ck "cleanup 后无挂载" "0" "$([ -s "$WORK/mount.state" ] && echo 1 || echo 0)"
+ck "cleanup 后别名目录已删除" "0" "$([ -d "$WORK/rt/run/mi_thermal_alias" ] && echo 1 || echo 0)"
+ck_contains "cleanup 重启 mi_thermald" "$(cat "$WORK/setprop.log")" "ctl.start mi_thermald"
+ck_contains "cleanup 日志" "$(ctrl logs 20)" "已归还 mi_thermald CPU 温控并恢复原状"
 
 # =====================================================================
 # 汇总

@@ -190,7 +190,13 @@ lock_acquire() { # name [tries]
         fi
         la_old=$(cat "$la_dir/pid" 2>/dev/null)
         case "$la_old" in
-            ''|*[!0-9]*) ;;
+            ''|*[!0-9]*)
+                # 持锁进程在 mkdir 与写 pid 之间被杀会留下无 pid 的空锁目录；最多等 1 秒后清理
+                if [ "$la_i" -ge 1 ]; then
+                    rm -rf "$la_dir" 2>/dev/null
+                    continue
+                fi
+                ;;
             *) kill -0 "$la_old" 2>/dev/null || { rm -rf "$la_dir" 2>/dev/null; continue; } ;;
         esac
         sleep 1
@@ -341,6 +347,36 @@ generic_pct() {
     esac
 }
 
+# 小米 mi_thermald 接管期间 scaling_max_freq 原路径被 dummy 挂载覆盖；mi_thermal.sh 会把
+# 真实节点 bind 到 $RUN/mi_thermal_alias/*.max，这里按映射返回已挂载的别名路径。
+cpu_max_path() {
+    cmp_in=$1
+    case "$cmp_in" in
+        */scaling_max_freq)
+            if [ "$(cat "$STATE/mi_thermal_state" 2>/dev/null)" = active ]; then
+                if [ -f "$RUN/mi_thermal_fds.tsv" ]; then
+                    while IFS="$TAB" read -r cmp_p cmp_alias; do
+                        if [ "$cmp_p" = "$cmp_in" ] && [ -n "$cmp_alias" ] && [ -e "$cmp_alias" ]; then
+                            if mount 2>/dev/null | grep -F "$cmp_alias" >/dev/null 2>&1; then
+                                printf '%s' "$cmp_alias"
+                                return 0
+                            fi
+                        fi
+                    done < "$RUN/mi_thermal_fds.tsv"
+                fi
+                # 接管状态但别名映射丢失 / 未挂载：返回不存在的路径，绝不退回被 dummy 覆盖的原路径
+                printf '/nonexistent/liuguang_mi_thermal_unavailable'
+                return 0
+            fi
+            ;;
+    esac
+    printf '%s' "$cmp_in"
+}
+
+cpu_max_read() { # 原 sysfs 路径 → 输出当前 scaling_max_freq（接管时经真实节点别名）
+    cat "$(cpu_max_path "$1")" 2>/dev/null
+}
+
 # ---------- 设备节点 ----------
 # 写内核节点并回读校验；失败返回 1，绝不伪造成功。
 # NW_REASON 记录最近一次结果：ok / missing / symlink / write_fail / readback
@@ -348,15 +384,20 @@ generic_pct() {
 node_write() { # path value
     NW_REASON=ok
     NW_READBACK=
-    [ -e "$1" ] || { NW_REASON=missing; return 1; }
-    [ -L "$1" ] && { NW_REASON=symlink; return 1; }
-    chmod 0666 "$1" 2>/dev/null
-    if ! printf '%s\n' "$2" > "$1" 2>/dev/null; then
+    nw_path=$(cpu_max_path "$1")
+    nw_mapped=0
+    [ "$nw_path" = "$1" ] || nw_mapped=1
+    [ -e "$nw_path" ] || { NW_REASON=missing; return 1; }
+    if [ "$nw_mapped" = 0 ]; then
+        [ -L "$nw_path" ] && { NW_REASON=symlink; return 1; }
+        chmod 0666 "$nw_path" 2>/dev/null
+    fi
+    if ! printf '%s\n' "$2" > "$nw_path" 2>/dev/null; then
         NW_REASON=write_fail
-        NW_READBACK=$(cat "$1" 2>/dev/null | tr -d ' \r\n')
+        NW_READBACK=$(cat "$nw_path" 2>/dev/null | tr -d ' \r\n')
         return 1
     fi
-    nw_rv=$(cat "$1" 2>/dev/null)
+    nw_rv=$(cat "$nw_path" 2>/dev/null)
     if [ "$nw_rv" = "$2" ]; then
         return 0
     fi
@@ -880,6 +921,12 @@ mi_prepare() {
             mi_pfn=$(mi_perfmgr_node)
             if [ -n "$mi_pfn" ] && [ -e "$mi_pfn" ]; then
                 mi_po=$(mi_orig_get "$mi_pfn")
+                if [ -z "$mi_po" ] && [ "$(mi_norm "$(mi_read_raw "$mi_pfn")")" = "0" ]; then
+                    # v1.3.2 在 K90 上没记录原值就把 perfmgr_enable 写成了 0，导致 qos 上限冻结；
+                    # 新内核有 cpu*_offset 时按默认启用（1）恢复并记录，便于卸载时还原。
+                    mi_po=1
+                    mi_orig_save "$mi_pfn" "$mi_po"
+                fi
                 if [ -n "$mi_po" ] && [ "$(mi_norm "$(mi_read_raw "$mi_pfn")")" != "$(mi_norm "$mi_po")" ]; then
                     mi_write_if_changed "$mi_pfn" "$mi_po"
                 fi
@@ -907,6 +954,10 @@ mi_guard() {
 }
 
 mi_restore() {
+    if [ -f "$LG_MODDIR/script/mi_thermal.sh" ]; then
+        sh "$LG_MODDIR/script/mi_thermal.sh" cleanup >/dev/null 2>&1
+    fi
+    rm -f "$STATE/mi_thermal_logged" 2>/dev/null
     mi_f=$(mi_state_file)
     mi_n=0
     if [ -f "$mi_f" ]; then

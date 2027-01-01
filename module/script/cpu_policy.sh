@@ -33,7 +33,7 @@ snapshot_boot() {
     for sb_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
         [ -d "$sb_p" ] || continue
         [ -r "$sb_p/scaling_max_freq" ] || continue
-        sb_max=$(cat "$sb_p/scaling_max_freq" 2>/dev/null)
+        sb_max=$(cpu_max_read "$sb_p/scaling_max_freq")
         sb_min=$(cat "$sb_p/scaling_min_freq" 2>/dev/null)
         case "$sb_max" in ''|*[!0-9]*) continue ;; esac
         case "$sb_min" in ''|*[!0-9]*) sb_min=0 ;; esac
@@ -131,7 +131,7 @@ ppm_write() { # cluster target_khz policy_dir
         [ -e "$pn" ] || continue
         chmod 0666 "$pn" 2>/dev/null
         printf '%s %s\n' "$pw_cl" "$pw_t" > "$pn" 2>/dev/null || continue
-        pw_rv=$(cat "$pw_p/scaling_max_freq" 2>/dev/null)
+        pw_rv=$(cpu_max_read "$pw_p/scaling_max_freq")
         [ "$pw_rv" = "$pw_t" ] || continue
         printf '%s\n' "$pw_cl" >> "$PPM_STATE" 2>/dev/null
         return 0
@@ -366,6 +366,9 @@ do_restore() {
     lg_ensure_dirs
     lock_acquire cpu_policy 20 || return 1
     ppm_clear
+    # 先归还 mi_thermald 接管（卸载 dummy 与真实别名 / 恢复 mi 参数），
+    # 再写回开机边界，避免把上限写进 dummy 文件。
+    mi_restore
     if [ -s "$BOOTCAP" ]; then
         while IFS="$TAB" read -r rp rmin rmax; do
             [ -n "$rp" ] || continue
@@ -379,9 +382,8 @@ do_restore() {
     for rd in "$DEV/cpuctl/top-app" "$DEV/cpuctl/foreground"; do
         [ -e "$rd/cpu.uclamp.min" ] && node_write "$rd/cpu.uclamp.min" 0 2>/dev/null
     done
-    # 还原开机边界后再恢复厂商限频原值（OPLUS CFB / 小米 migt·FEAS，通常恢复为系统默认启用）
+    # 恢复 OPLUS CFB 厂商限频原值（通常恢复为系统默认启用）
     cfb_restore
-    mi_restore
     rm -f "$STATE/cur_mode" "$STATE/applied_pct" "$STATE/applied_source" "$STATE/counters" 2>/dev/null
     lock_release cpu_policy
     printf 'ok\trestore\n'

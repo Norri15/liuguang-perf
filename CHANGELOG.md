@@ -1,5 +1,35 @@
 # 更新日志
 
+## v1.3.4（2027-01-02，versionCode 202701018）
+
+针对 Redmi K90 真机实测发现的「`fast` 写入成功但滑动屏幕后被 `mi_thermald` 压回 1996800 / 1958400 kHz」问题，重做小米温控接管为 **cpu_limits + scaling_max_freq 双路拦截**；同时修复多次安装残留多实例 / 进程、陈旧引擎锁卡住同步操作，以及恢复流程把开机上限写进 dummy 的问题。
+
+### Redmi K90 真机根因与修复
+
+- **真机根因**：v1.3.3 只用 dummy bind-mount 拦截 `/sys/class/thermal/thermal_message/cpu_limits` 时，`fast` 当拍可写入 policy0 2918400 / policy6 3513600 kHz，但 `mi_thermald` 除了写 `cpu_limits`（`cpu0 2400000` / `cpu6 2246400`），还直接向 `cpufreq/policy*/scaling_max_freq` 写入更低上限（进程启动时已打开多份 fd）。真机 kprobe 跟踪 `freq_qos_update_request` 与 `/proc/<mi_thermald>/fd` 确认了这两条写路径，因此只拦 `cpu_limits` 后一滑动屏幕即被改回 1996800 / 1958400。
+- **双路接管（`module/script/mi_thermal.sh`）**：
+  1. 将真实 `cpu_limits` 与各簇 `scaling_max_freq` 先 `mount --bind` 到 `$RUN/mi_thermal_alias/` 下的别名文件，再调用系统 busybox 的 `mount --make-private` 把别名设为私有挂载——否则 sysfs 共享挂载组会把随后对原路径的 dummy 挂载传播到别名上，模块会写进 dummy 文件而假成功；
+  2. 用空文件 `thermal_cpu_limits.dummy` bind-mount 覆盖原 `cpu_limits` 与各簇原 `scaling_max_freq`，然后 `setprop ctl.stop/start mi_thermald` 重启它，使其后续打开被覆盖的路径；同时通过真实 `cpu_limits` 别名把各簇上限抬到 `cpuinfo_max_freq`；
+  3. 挂载 dummy 前后校验别名仍能读到纯数字频率、写 `cpu_limits` 后校验 dummy 仍为 0 字节，失败则 `mit_restore_service` 卸载全部挂载并归还，绝不留下半接管或伪造成功。
+- **模块读写映射（`common.sh`）**：新增 `cpu_max_path()` / `cpu_max_read()`，接管期间把 `*/scaling_max_freq` 映射到已挂载的真实别名（并校验挂载仍在）；接管状态但别名映射异常时返回不存在的路径，`node_write()` 报告「节点不存在」，不会回退写入被 dummy 覆盖的原路径。`cpu_policy.sh`（`snapshot_boot` / `ppm_write` / `apply_limit` 经 `node_write`）、`control.sh`（`status snapshot` / `diag` 可写检查 / `exportlog` CPUFreq 快照）全部改用映射读写。
+- **归还顺序（`cpu_policy.sh do_restore`）**：恢复开机频率时先调用 `mi_restore`（内部先执行 `mi_thermal.sh cleanup`：停止 mi_thermald → 逐层卸载原路径 dummy 与别名 → 删除别名目录 / 映射 / dummy → 重启 mi_thermald），再写回 `BOOTCAP`，避免把开机上限写进 dummy 文件。
+- **温度保险**：接管期间 CPU 结温 ≥ 80℃ 归还 `mi_thermald` CPU 温控（保留本模块温控闸门 / 温度墙与内核 LMH；`mi_thermald` 继续管理 GPU / 充电 / 屏幕 / 电池温控），回落到 ≤ 70℃ 且服务运行时自动重新接管；每拍检查 6 个挂载点是否齐全，挂载丢失自动重接管，重接管失败则归还并记日志；`cleanup` / 暂停 / 卸载 / 关闭 `mi_unlock` 逐层卸载所有挂载并清理状态。
+- **busybox 检测**：依次查找 PATH 中的 `busybox`、`/data/adb/ksu/bin/busybox`、`/data/adb/magisk/busybox`、`/data/adb/ap/bin/busybox`、`/data/adb/modules/busybox-ndk/system/bin/busybox`；找不到时无法把别名设为私有，接管会安全失败并记日志（不会覆盖别名导致假成功）。
+- **诊断 / 导出 / WebUI**：`control.sh diag`「小米温控接管」文案改为「已接管 mi_thermald CPU 限频（拦截 thermal_message/cpu_limits 与 scaling_max_freq，保留 GPU / 充电 / 屏幕温控）；CPU 结温 ≥ 80℃ 自动归还」；`exportlog` 保留 `thermal_message` 节点快照段与 `mi_thermal_state`；WebUI 调校页小米卡片 hint 与状态文案（`app.js`）同步说明双路拦截、别名与私有挂载 / busybox 依赖，并修复「mi_thermal 文案为空时与 mi_active 文案之间缺少分号」的拼接问题。
+
+### 单实例、旧进程与陈旧锁修复
+
+- **`service.sh`**：启动时先终止旧的 `service.sh`（排除自身及祖先进程链）与旧 `engine.sh loop`，清理旧 `engine.pid` / `service.pid`；退出或收到 TERM 时调用 `mi_thermal.sh cleanup` 归还温控挂载，模块停用时清掉服务标记。
+- **`engine.sh`**：`run_loop` 用 `engine.pid` 做单实例保护（已有存活 loop 时直接退出）；`do_start` 扫描 `/proc/*/cmdline` 清理未被 PIDFILE 记录的旧 `engine.sh loop`；`do_start`/`run_loop` 的 TERM/INT/退出路径调用 `mi_thermal.sh cleanup`，避免卸载后残留 dummy / 别名挂载。
+- **陈旧锁（`common.sh lock_acquire`）**：持锁进程在 `mkdir` 锁目录与写入 `pid` 文件之间被杀会留下无 pid 的空锁目录；原先会一直等到锁超时（最长约 20 秒，导致真机 `control.sh engine on` 同步 tick 超时），现最多等待 1 秒后自动清理该空锁目录并重新抢锁。
+- **`do_tick` 顺序**：在应用 CPU 策略前调用 `mi_thermal.sh tick <TEMP>`，返回 `engaged` 时强制本拍 `NEED_APPLY=1`，确保首次接管 / 温度回落后立即写入当前模式上限。
+
+### 测试与版本
+
+- shell 回归 400 → **462 项**（第 13 节改为适配双挂载 + 私有别名：新增 `setprop` / `mount` / `umount` / `busybox` 桩，`mount` 桩校验 `--make-private` 日志并把别名仿真为指向真实夹具节点的符号链接；覆盖别名映射 TSV、6 个挂载点、`cpu_limits` 写入、引擎接管、82℃ 卸载 / 别名目录清理、68℃ 重建、挂载丢失后重接管、接管期间 `cpu_policy apply fast` 经别名写入真实节点、关闭 `mi_unlock` 清理与重启记录、`cleanup` 清空及 `exportlog` 含 thermal_message；其余断言与版本号更新为 v1.3.4），bash 与 dash 均通过；`core.js` 单测 **82 项**通过；`shellcheck -S error` 无错；`python tools/build.py` 构建门禁通过。
+- 真机验证（Redmi K90 / 2510DRK44C / annibale / HyperOS OS4.0 / V816 / SM8750 / Android 17 / KernelSU，USB ADB）：接管后 6 个挂载点与真实别名齐全、`dummy` 0 字节；经别名读取 policy0 = 2918400、policy6 = 3513600，熄屏唤醒 + 连续滑动并等待 22 秒（心跳推进、`fast` 100%）仍保持且无写上限失败日志；模拟 82℃ 归还（`state=hot`、挂载 0、别名目录删除）后下一拍 51℃ 自动重接管并成功应用 `fast`；`control.sh engine on` 返回 `ok` 且仅 1 个 `engine.sh loop`；`diag` / `exportlog` 显示接管与 `thermal_message` 快照。
+- 版本：`module.prop` v1.3.4（versionCode 202701018）；README / CHANGELOG 更新为 v1.3.4 内容；重新生成 `docs/screenshots/tuning.png`、`diag.png`、`about.png`。
+
 ## v1.3.3（2027-01-02，versionCode 202701017）
 
 针对 Redmi K90（HyperOS 3 / 骁龙 8 Elite，SM8750）在 v1.3.2 上 `fast` 仍被压回 1996800 / 1958400 kHz 的问题，重做小米 FEAS perfmgr 兼容策略并补齐 `msm_performance` 与系统温控诊断；同时新增**日志导出**功能。

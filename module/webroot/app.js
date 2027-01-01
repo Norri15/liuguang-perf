@@ -615,25 +615,35 @@
           ? '；调度期间由本模块每拍看护重新关闭，暂停调度 / 卸载 / 关闭兼容开关时恢复原值。'
           : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。'));
     }
-    // 小米限频兼容（migt / mi_game 狂暴引擎 + FEAS perfmgr）
-    var miPres = st2.mi_present === '1';
+    // 小米限频兼容（migt / mi_game 狂暴引擎 + FEAS perfmgr + mi_thermald cpu_limits）
+    var miPres = st2.mi_present === '1' || st2.mi_thermal_present === '1';
     $('mi-card').hidden = !miPres;
     if (miPres) {
       var miUnlock = st2.mi_unlock !== 'off';
       var miAct = st2.mi_active === '1';
+      var miThermal = String(st2.mi_thermal_state || '');
       var miComp = [];
       if (st2.mi_migt === '1') miComp.push('migt 狂暴引擎');
       if (st2.mi_perfmgr === '1') miComp.push('FEAS perfmgr');
+      if (st2.mi_thermal_present === '1') miComp.push('mi_thermald CPU 温控');
       var miPf = String(st2.mi_pf_state === undefined ? '' : st2.mi_pf_state);
-      $('mi-pill').textContent = !miUnlock ? '兼容已关闭' : (miAct ? '兼容生效中' : '待命');
-      $('mi-pill').className = 'pill' + (miUnlock && miAct ? ' leaf-pill' : '');
-      $('mi-status').textContent = '检测到 ' + (miComp.length ? miComp.join(' + ') : '小米限频组件')
-        + (miPf !== '' ? '（perfmgr_enable=' + miPf + '）' : '')
-        + (miUnlock
-          ? (miAct
-            ? '；已接管限频（migt 置中性值 / perfmgr 抬高 offset / msm_performance 放开上限）并保存原值，调度期间由本模块每拍看护，暂停 / 卸载 / 关闭开关时恢复。'
-            : '；尚未触发接管，仅当 scaling_max_freq 写入失败或回读被压低时自动接管并重试。')
-          : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。');
+      var miAnyAct = miAct || miThermal === 'active';
+      $('mi-pill').textContent = !miUnlock ? '兼容已关闭' : (miThermal === 'hot' ? '温控已归还' : (miAnyAct ? '兼容生效中' : '待命'));
+      $('mi-pill').className = 'pill' + (miUnlock && miAnyAct ? ' leaf-pill' : '');
+      var miMsg = '';
+      if (miUnlock) {
+        if (miThermal === 'active') miMsg = 'mi_thermald CPU 限频已接管（拦截 cpu_limits 与各簇 scaling_max_freq，保留 GPU / 充电 / 屏幕温控；≥80℃ 自动归还）';
+        else if (miThermal === 'hot') miMsg = 'CPU 温度较高，已归还 mi_thermald CPU 温控，≤70℃ 后自动重新接管';
+        else if (st2.mi_thermal_present === '1') miMsg = 'mi_thermald CPU 温控将在引擎首拍自动接管（≥80℃ 自动归还）';
+        if (miAct) miMsg += (miMsg ? '；' : '') + 'migt / perfmgr / msm_performance 已按原值接管，调度期间由本模块每拍看护，暂停 / 卸载 / 关闭开关时恢复';
+        $('mi-status').textContent = '检测到 ' + (miComp.length ? miComp.join(' + ') : '小米限频组件')
+          + (miPf !== '' ? '（perfmgr_enable=' + miPf + '）' : '')
+          + (miMsg ? '；' + miMsg + '。' : '');
+      } else {
+        $('mi-status').textContent = '检测到 ' + (miComp.length ? miComp.join(' + ') : '小米限频组件')
+          + (miPf !== '' ? '（perfmgr_enable=' + miPf + '）' : '')
+          + '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。';
+      }
     }
     var table = $('caps-table');
     var caps = S.caps || { rows: [], gen: {} };
@@ -1030,7 +1040,7 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.3.3', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
+      version: 'v1.3.4', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
       soc_strategy: 'table', soc_topology: '2:2270000:3:3150000:2:2960000:1:3300000:', policy_count: '4', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
@@ -1038,6 +1048,7 @@
       tempwall: 'off', tempwall_l1: '84', tempwall_l2: '88', tempwall_l3: '92', tempwall_l4: '95',
       cfb_unlock: 'on', cfb_present: '0', cfb_state: '',
       mi_unlock: 'on', mi_present: '1', mi_migt: '1', mi_perfmgr: '1', mi_pf_state: '0', mi_active: '1',
+      mi_thermal_present: '1', mi_thermal_state: 'active',
       threads: 'off', threads_strategy: 'smart', threads_bound: '0', threads_pkg: '-', threads_supported: '1',
       display_oc: 'off', display_hz: 'auto', display_pin: 'on', display_sf: 'off',
       display_modes: '60 90 120', display_stock_max: '120', display_target: '120', display_peak: '120', display_min: '60',
@@ -1109,7 +1120,7 @@
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '应用策略', value: 'table（策略表）' },
       { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.3.3' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.3.4' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }

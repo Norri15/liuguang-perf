@@ -255,10 +255,10 @@
         </article>
 
         <article class="card" id="mi-card" hidden>
-          <div class="card-head"><h3>小米限频兼容（狂暴引擎 / FEAS）</h3><span class="pill" id="mi-pill">未检测到</span></div>
-          <p class="hint">小米 / Redmi HyperOS 的 migt（mi_game 狂暴引擎）、FEAS perfmgr 与旧内核 msm_performance 会用 freq_qos 给 CPU 设置 max 约束：约束生效时 root 写 scaling_max_freq 会被内核压回（回读低于目标），日志显示「写后回读 …，疑似被厂商限频 / QoS 压住」。本模块只在检测到上限写入失败 / 回读被压低时，才临时接管：migt 参数置中性值（migt_freq=0、migt_ceiling_freq 抬到无约束、glk_disable=1），FEAS perfmgr 不再关闭（关闭会冻结旧 qos 上限），改为把 cpu*_offset 抬高到 9000000 让下一次更新把 qos max 放回 cpuinfo_max，同时兼容 msm_performance cpu_max_freq；系统重新启用时由引擎每拍看护并重写上限；暂停调度、卸载或关闭本开关时恢复首次接管前的原值。</p>
+          <div class="card-head"><h3>小米限频兼容（狂暴引擎 / FEAS / mi_thermald）</h3><span class="pill" id="mi-pill">未检测到</span></div>
+          <p class="hint">小米 / Redmi HyperOS 的 migt（mi_game 狂暴引擎）、FEAS perfmgr、msm_performance 及 mi_thermald 都会限制 CPU 上限：前两者用 freq_qos 设置 max 约束；mi_thermald 既向 thermal_message/cpu_limits 写入「cpu0 / cpu6 频率」并转为 freq_qos 请求，又直接向各簇 scaling_max_freq 写更低上限（Redmi K90 上即使拦住 cpu_limits，滑动屏幕时仍会被直接写回 1.99GHz / 1.96GHz）。约束生效时 root 写 scaling_max_freq 会被内核压回，日志显示「写后回读 …，疑似被厂商限频 / QoS 压住」。本模块只在检测到上限写入失败 / 回读被压低时接管 migt、FEAS perfmgr（抬高 cpu*_offset，不再关闭 perfmgr_enable）与 msm_performance；检测到 mi_thermald 的 cpu_limits 时，先把真实 cpu_limits 与各簇 scaling_max_freq 私有 bind-mount 到别名（模块经别名读写真实节点），再用空文件覆盖原路径并重启 mi_thermald 拦截两路写入，同时把 cpu_limits 抬到各簇 cpuinfo_max（保留其 GPU / 充电 / 屏幕 / 电池温控）；CPU 结温 ≥ 80℃ 时自动归还 mi_thermald CPU 温控，回落 ≤ 70℃ 后重新接管。需要系统有 busybox（KernelSU / Magisk / APatch 一般自带）来设置私有挂载；系统重新启用时由引擎每拍看护，暂停调度、卸载或关闭本开关时恢复首次接管前的原值并卸载拦截。</p>
           <div class="switch-row">
-            <div><h3>上限被厂商压低时自动接管</h3><p>仅当系统存在 migt / mi_game 参数或 FEAS perfmgr_enable 时显示并可生效；正常设备不会无条件改动。关闭兼容会恢复原值，但 scaling_max_freq 可能继续被系统覆盖。</p></div>
+            <div><h3>上限被厂商压低时自动接管</h3><p>仅在检测到 migt / mi_game 参数、FEAS perfmgr 或 mi_thermald cpu_limits 时显示并可生效；正常设备不会无条件改动。关闭兼容会恢复原值，但 scaling_max_freq 可能继续被系统覆盖。</p></div>
             <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="mi_unlock" aria-label="小米限频兼容开关"><span></span></button>
           </div>
           <p class="hint" id="mi-status">读取中…</p>

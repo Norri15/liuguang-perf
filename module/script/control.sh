@@ -230,6 +230,8 @@ EOF
     printf 'mi_perfmgr\t%s\n' "$(mi_perfmgr_present && printf 1 || printf 0)"
     printf 'mi_pf_state\t%s\n' "$(mi_perfmgr_present && mi_read_raw "$(mi_perfmgr_node)" || printf '')"
     printf 'mi_active\t%s\n' "$(mi_active && printf 1 || printf 0)"
+    printf 'mi_thermal_present\t%s\n' "$([ -e "$SYSFS/class/thermal/thermal_message/cpu_limits" ] && printf 1 || printf 0)"
+    printf 'mi_thermal_state\t%s\n' "$(cat "$STATE/mi_thermal_state" 2>/dev/null || printf off)"
     printf 'display_oc\t%s\n' "$(conf_get display_oc off)"
     printf 'display_hz\t%s\n' "$(conf_get display_hz auto)"
     printf 'display_pin\t%s\n' "$(conf_get display_pin on)"
@@ -261,7 +263,7 @@ cmd_snapshot() {
         [ -d "$sn_p" ] || continue
         sn_cur=$(cat "$sn_p/scaling_cur_freq" 2>/dev/null)
         sn_min=$(cat "$sn_p/scaling_min_freq" 2>/dev/null)
-        sn_max=$(cat "$sn_p/scaling_max_freq" 2>/dev/null)
+        sn_max=$(cpu_max_read "$sn_p/scaling_max_freq")
         sn_hw=$(cat "$sn_p/cpuinfo_max_freq" 2>/dev/null)
         sn_nr=0
         for sn_c in $(cat "$sn_p/related_cpus" 2>/dev/null); do
@@ -748,7 +750,8 @@ cmd_diag() {
     while IFS="$TAB" read -r di_fc di_pp di_pnr di_phw di_pcs; do
         [ -n "$di_fc" ] || continue
         di_pn=$((di_pn + 1))
-        [ -e "$di_pp/scaling_max_freq" ] && [ -w "$di_pp/scaling_max_freq" ] && di_pw=$((di_pw + 1))
+        di_mp=$(cpu_max_path "$di_pp/scaling_max_freq")
+        [ -e "$di_mp" ] && [ -w "$di_mp" ] && di_pw=$((di_pw + 1))
         di_psum="${di_psum:+$di_psum、}${di_pnr}核@$((di_phw / 1000))MHz"
     done <<EOF
 $di_pinfo
@@ -799,6 +802,19 @@ EOF
             printf 'd\twarn\t小米限频兼容\t检测到 %s（perfmgr_enable=%s）；尚未触发接管，仅当 scaling_max_freq 写入失败 / 回读被压低时自动关闭并重试\n' "$di_mi_comp" "${di_mi_pf:-?}"
         else
             printf 'd\tok\t小米限频兼容\t检测到 %s；尚未触发接管，仅当 scaling_max_freq 写入失败 / 回读被压低时自动关闭并重试\n' "$di_mi_comp"
+        fi
+    fi
+    # 小米 mi_thermald CPU 限频（thermal_message/cpu_limits → freq_qos）
+    if [ -e "$SYSFS/class/thermal/thermal_message/cpu_limits" ]; then
+        di_mit=$(cat "$STATE/mi_thermal_state" 2>/dev/null)
+        if ! flag_on mi_unlock; then
+            printf 'd\twarn\t小米温控接管\t检测到 mi_thermald 的 thermal_message/cpu_limits，但 mi_unlock=off；mi_thermald 会持续压低 CPU 上限\n'
+        elif [ "$di_mit" = active ]; then
+            printf 'd\tok\t小米温控接管\t已接管 mi_thermald CPU 限频（拦截 thermal_message/cpu_limits 与 scaling_max_freq，保留 GPU / 充电 / 屏幕温控）；CPU 结温 ≥ 80℃ 自动归还\n'
+        elif [ "$di_mit" = hot ]; then
+            printf 'd\twarn\t小米温控接管\tCPU 温度较高，已归还 mi_thermald CPU 温控；回落至 ≤ 70℃ 后自动重新接管\n'
+        else
+            printf 'd\tok\t小米温控接管\t检测到 mi_thermald cpu_limits；引擎首拍将自动接管（CPU 结温 ≥ 80℃ 自动归还）\n'
         fi
     fi
     # 热区
@@ -950,7 +966,7 @@ cmd_exportlog() {
             printf '%s\tcpus=%s hw=%s max=%s min=%s cur=%s gov=%s\n' "${el_p##*/}" \
                 "$(cat "$el_p/related_cpus" 2>/dev/null)" \
                 "$(cat "$el_p/cpuinfo_max_freq" 2>/dev/null)" \
-                "$(cat "$el_p/scaling_max_freq" 2>/dev/null)" \
+                "$(cpu_max_read "$el_p/scaling_max_freq")" \
                 "$(cat "$el_p/scaling_min_freq" 2>/dev/null)" \
                 "$(cat "$el_p/scaling_cur_freq" 2>/dev/null)" \
                 "$(cat "$el_p/scaling_governor" 2>/dev/null)"
@@ -969,6 +985,14 @@ cmd_exportlog() {
                 printf '%s=%s\n' "${el_p##*/}" "$el_v"
             done
         done
+        printf '\n========== 小米 thermal_message ==========\n'
+        for el_p in "$SYSFS"/class/thermal/thermal_message/*; do
+            [ -f "$el_p" ] || continue
+            case "${el_p##*/}" in uevent|subsystem) continue ;; esac
+            el_v=$(cat "$el_p" 2>/dev/null | tr '\r\n\t' '   ' | cut -c1-200)
+            printf '%s=%s\n' "${el_p##*/}" "$el_v"
+        done
+        printf 'mi_thermal_state=%s\n' "$(cat "$STATE/mi_thermal_state" 2>/dev/null || printf off)"
         printf '\n========== 温控 cooling_device ==========\n'
         for el_c in "$SYSFS"/class/thermal/cooling_device*; do
             [ -d "$el_c" ] || continue

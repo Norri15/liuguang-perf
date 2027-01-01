@@ -18,6 +18,7 @@ CPU_POLICY=$LG_MODDIR/script/cpu_policy.sh
 GPU_SCRIPT=$LG_MODDIR/script/gpu.sh
 THREADS_SCRIPT=$LG_MODDIR/script/threads.sh
 DISPLAY_SCRIPT=$LG_MODDIR/script/display.sh
+MIT_SCRIPT=$(dirname "$0")/mi_thermal.sh
 GAME_LIST=$LG_MODDIR/game.list
 CUSTOM_GAMES=$CONF/custom_games.conf
 PERAPP=$CONF/perapp.conf
@@ -483,6 +484,15 @@ do_tick() {
         PCT=100
     fi
 
+    # ---- 小米 mi_thermald CPU 限频接管（K90 等 HyperOS：thermal_message/cpu_limits → freq_qos） ----
+    MIT_CHANGED=0
+    if [ -f "$MIT_SCRIPT" ]; then
+        MIT_RES=$(sh "$MIT_SCRIPT" tick "$TEMP" 2>/dev/null)
+        case "$MIT_RES" in
+            engaged) MIT_CHANGED=1 ;;
+        esac
+    fi
+
     # ---- 应用 ----
     NEED_APPLY=0
     # OPLUS CFB 看护：系统每次亮屏 / 唤醒都会重新启用 cpufreq_bouncing，本拍重新关闭并强制重写上限
@@ -491,6 +501,7 @@ do_tick() {
     # 小米限频组件看护：仅当此前已接管过（state/mi_active）时，系统重新打开 migt / FEAS 后本拍重关并强制重写上限
     mi_guard
     if [ $? -eq 2 ]; then NEED_APPLY=1; fi
+    if [ "$MIT_CHANGED" = 1 ]; then NEED_APPLY=1; fi
     if [ -z "$CUR" ] || [ "$WANT" != "$CUR" ] || [ "$PCT" != "$OLD_PCT" ]; then
         NEED_APPLY=1
     fi
@@ -564,8 +575,17 @@ do_tick() {
 # ---------- 守护循环 / 进程管理 ----------
 run_loop() {
     lg_ensure_dirs
+    rl_old=$(cat "$PIDFILE" 2>/dev/null)
+    case "$rl_old" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$rl_old" != "$$" ] && kill -0 "$rl_old" 2>/dev/null; then
+                exit 0
+            fi
+            ;;
+    esac
     printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null
-    trap 'rm -f "$PIDFILE" 2>/dev/null; exit 0' TERM INT
+    trap 'rm -f "$PIDFILE" 2>/dev/null; [ -f "$MIT_SCRIPT" ] && sh "$MIT_SCRIPT" cleanup >/dev/null 2>&1; exit 0' TERM INT
     while :; do
         [ -f "$MODDIR/disable" ] && break
         [ -f "$MODDIR/remove" ] && break
@@ -573,18 +593,35 @@ run_loop() {
         sleep "${LG_LOOP_SLEEP:-3}"
     done
     rm -f "$PIDFILE" 2>/dev/null
+    [ -f "$MIT_SCRIPT" ] && sh "$MIT_SCRIPT" cleanup >/dev/null 2>&1
     exit 0
 }
 
 do_start() {
     lg_ensure_dirs
+    ds_keep=
     if [ -f "$PIDFILE" ]; then
         ds_old=$(cat "$PIDFILE" 2>/dev/null)
         case "$ds_old" in
             ''|*[!0-9]*) ;;
-            *) kill -0 "$ds_old" 2>/dev/null && return 0 ;;
+            *)
+                if kill -0 "$ds_old" 2>/dev/null; then ds_keep=$ds_old; fi
+                ;;
         esac
     fi
+    # 兜底清理未被 PIDFILE 记录（或 PIDFILE 已被覆盖）的旧 loop：重复运行 service.sh / 升级模块后可能遗留多个决策引擎
+    for ds_d in /proc/[0-9]*; do
+        ds_pid=${ds_d#/proc/}
+        [ "$ds_pid" = "$$" ] && continue
+        [ -n "$ds_keep" ] && [ "$ds_pid" = "$ds_keep" ] && continue
+        ds_cmd=$(tr '\0' ' ' < "$ds_d/cmdline" 2>/dev/null)
+        case "$ds_cmd" in
+            *"$MODDIR/script/engine.sh loop"*|*"/data/adb/modules/liuguang_perf/script/engine.sh loop"*)
+                kill "$ds_pid" 2>/dev/null ;;
+        esac
+    done
+    [ -n "$ds_keep" ] && return 0
+    rm -f "$PIDFILE" 2>/dev/null
     ( cd "$RUNTIME" 2>/dev/null || cd /; nohup sh "$0" loop >/dev/null 2>&1 & )
     return 0
 }
