@@ -33,6 +33,7 @@ ok('display restore', () => assert.strictEqual(C.command('display', ['restore'])
 ok('tempwall l1 80', () => assert.strictEqual(C.command('tempwall', ['l1', '80']), "sh '" + C.CONTROL + "' tempwall l1 80"));
 ok('tempwall reset', () => assert.strictEqual(C.command('tempwall', ['reset']), "sh '" + C.CONTROL + "' tempwall reset"));
 ok('set tempwall on', () => assert.strictEqual(C.command('set', ['tempwall', 'on']), "sh '" + C.CONTROL + "' set tempwall on"));
+ok('redetect 重新识别策略', () => assert.strictEqual(C.command('redetect'), "sh '" + C.CONTROL + "' redetect"));
 ok('rule 写入', () => assert.strictEqual(C.command('rule', ['com.example.app', 'balance']),
   "sh '" + C.CONTROL + "' rule 'com.example.app' 'balance'"));
 ok('rule auto', () => assert.strictEqual(C.command('rule', ['com.example.app', 'auto']),
@@ -75,6 +76,7 @@ throws('拒绝越界温度墙 l1', () => C.command('tempwall', ['l1', '20']));
 throws('拒绝越界温度墙 l4', () => C.command('tempwall', ['l4', '120']));
 throws('拒绝非数字温度墙', () => C.command('tempwall', ['l2', '88c']));
 throws('拒绝未知温度墙档位', () => C.command('tempwall', ['l5', '90']));
+throws('拒绝 redetect 带参', () => C.command('redetect', ['x']));
 ok('FLAGS 含线程、屏幕与温度墙开关', () => {
   ['threads', 'display_oc', 'display_pin', 'tempwall'].forEach((k) => assert.ok(C.FLAGS.indexOf(k) !== -1));
 });
@@ -192,7 +194,7 @@ ok('control.sh 含全部所需子命令', () => {
   const sh = fs.readFileSync(path.join(__dirname, '..', 'module', 'script', 'control.sh'), 'utf8');
   ['status', 'snapshot', 'history', 'mode', 'screen_off', 'auto', 'set', 'engine', 'rule', 'rules',
     'games', 'installed', 'addgame', 'delgame', 'caps', 'tunables', 'tune', 'tempwall', 'threads', 'display', 'diag', 'logs',
-    'logline', 'clearlog', 'backup', 'import', 'device'].forEach(function (sub) {
+    'logline', 'clearlog', 'backup', 'import', 'device', 'redetect'].forEach(function (sub) {
     assert.ok(new RegExp('\\b' + sub + '\\)').test(sh), '缺少分发: ' + sub);
   });
 });

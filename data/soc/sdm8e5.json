@@ -1,0 +1,98 @@
+{
+    "meta": {
+        "name": "Snapdragon 8 Elite Gen 5 (SM8850) [规格折算]",
+        "author": "依据公开规格（2×4.60GHz + 6×3.62GHz）估算功耗模型，需真机校准"
+    },
+    "modules": {
+        "cpu": {
+            "enable": true,
+            "powerModel": [
+                {
+                    "nr": 6,
+                    "typicalFreq": 3.62,
+                    "typicalPower": 1.9,
+                    "sweetFreq": 2.72,
+                    "plainFreq": 2.0,
+                    "freeFreq": 1.1,
+                    "efficiency": 320
+                },
+                {
+                    "nr": 2,
+                    "typicalFreq": 4.6,
+                    "typicalPower": 2.9,
+                    "sweetFreq": 3.45,
+                    "plainFreq": 2.55,
+                    "freeFreq": 1.4,
+                    "efficiency": 460
+                }
+            ]
+        },
+        "sched": {
+            "enable": true,
+            "cpumask": {
+                "all": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7
+                ],
+                "c0": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5
+                ],
+                "c1": [
+                    6,
+                    7
+                ]
+            }
+        }
+    },
+    "initials": {
+        "cpu": {
+            "latencyTime": 0.5,
+            "slowLimitPower": 4.0,
+            "fastLimitPower": 8.0,
+            "margin": 0.18
+        }
+    },
+    "presets": {
+        "balance": {
+            "*": {
+                "cpu.slowLimitPower": 2.2,
+                "cpu.fastLimitPower": 2.2
+            }
+        },
+        "powersave": {
+            "*": {
+                "cpu.slowLimitPower": 1.0,
+                "cpu.fastLimitPower": 1.0
+            }
+        },
+        "performance": {
+            "*": {
+                "cpu.slowLimitPower": 10.0,
+                "cpu.fastLimitPower": 10.0
+            }
+        },
+        "fast": {
+            "*": {
+                "cpu.slowLimitPower": 10.0,
+                "cpu.fastLimitPower": 10.0
+            }
+        },
+        "crazy": {
+            "*": {
+                "cpu.slowLimitPower": 999.0,
+                "cpu.fastLimitPower": 999.0
+            }
+        }
+    }
+}

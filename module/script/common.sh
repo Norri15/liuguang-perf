@@ -357,3 +357,241 @@ read_boot_id() {
     case "$rb" in ''|*[!0-9A-Fa-f]*) rb=current ;; esac
     printf '%s' "$rb"
 }
+
+# ---------- SoC / cpufreq policy 自动探测 ----------
+# 探测运行期全部 cpufreq policy，按首核数字升序输出 TSV：
+#   first_cpu<TAB>policy_path<TAB>nr<TAB>hw_max<TAB>cpus
+# 兼容标准 policy*（related_cpus / affected_cpus）以及只暴露 cpuN/cpufreq 的旧内核。
+soc_probe_policies() {
+    mkdir -p "$RUNTIME/state" 2>/dev/null
+    sp_list="$RUNTIME/state/.soc_probe.$$"
+    : > "$sp_list" 2>/dev/null || return 1
+    sp_any=0
+    for sp_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$sp_p" ] || continue
+        sp_hw=$(cat "$sp_p/cpuinfo_max_freq" 2>/dev/null)
+        case "$sp_hw" in ''|*[!0-9]*) continue ;; esac
+        sp_rel=$(cat "$sp_p/related_cpus" 2>/dev/null)
+        [ -n "$sp_rel" ] || sp_rel=$(cat "$sp_p/affected_cpus" 2>/dev/null)
+        sp_nr=0 sp_first=-1 sp_cpus=
+        for sp_c in $sp_rel; do
+            case "$sp_c" in ''|*[!0-9]*) continue ;; esac
+            sp_nr=$((sp_nr + 1))
+            sp_cpus="$sp_cpus $sp_c"
+            if [ "$sp_first" -lt 0 ] || [ "$sp_c" -lt "$sp_first" ]; then sp_first=$sp_c; fi
+        done
+        if [ "$sp_nr" -le 0 ]; then
+            sp_nr=1
+            sp_base=${sp_p##*/policy}
+            case "$sp_base" in ''|*[!0-9]*) sp_first=0 ;; *) sp_first=$sp_base ;; esac
+            sp_cpus=$sp_first
+        fi
+        sp_cpus=$(printf '%s' "$sp_cpus" | sed 's/^ *//')
+        printf '%s\t%s\t%s\t%s\t%s\n' "$sp_first" "$sp_p" "$sp_nr" "$sp_hw" "$sp_cpus" >> "$sp_list"
+        sp_any=1
+    done
+    if [ "$sp_any" = 0 ]; then
+        sp_c=0
+        while [ "$sp_c" -le 31 ]; do
+            sp_p="$SYSFS/devices/system/cpu/cpu$sp_c/cpufreq"
+            if [ -r "$sp_p/cpuinfo_max_freq" ]; then
+                sp_hw=$(cat "$sp_p/cpuinfo_max_freq" 2>/dev/null)
+                case "$sp_hw" in ''|*[!0-9]*) sp_c=$((sp_c + 1)); continue ;; esac
+                sp_rel=$(cat "$sp_p/related_cpus" 2>/dev/null)
+                sp_nr=0 sp_first=-1 sp_cpus=
+                for sp_x in $sp_rel; do
+                    case "$sp_x" in ''|*[!0-9]*) continue ;; esac
+                    sp_nr=$((sp_nr + 1))
+                    sp_cpus="$sp_cpus $sp_x"
+                    if [ "$sp_first" -lt 0 ] || [ "$sp_x" -lt "$sp_first" ]; then sp_first=$sp_x; fi
+                done
+                if [ "$sp_nr" -le 0 ]; then
+                    sp_nr=1 sp_first=$sp_c sp_cpus=$sp_c
+                elif [ "$sp_first" != "$sp_c" ]; then
+                    sp_c=$((sp_c + 1)); continue
+                fi
+                sp_cpus=$(printf '%s' "$sp_cpus" | sed 's/^ *//')
+                sp_canon="$SYSFS/devices/system/cpu/cpufreq/policy$sp_first"
+                [ -d "$sp_canon" ] || sp_canon="$sp_p"
+                printf '%s\t%s\t%s\t%s\t%s\n' "$sp_first" "$sp_canon" "$sp_nr" "$sp_hw" "$sp_cpus" >> "$sp_list"
+            fi
+            sp_c=$((sp_c + 1))
+        done
+    fi
+    if [ -s "$sp_list" ]; then
+        # policy* 通配符是字典序（policy10 会排在 policy2 前），这里按首核数字排序
+        LC_ALL=C sort -t "$TAB" -k1,1n "$sp_list" 2>/dev/null || cat "$sp_list"
+    fi
+    rm -f "$sp_list" 2>/dev/null
+    return 0
+}
+
+# 运行期拓扑指纹：簇核数:最高频: 依次拼接（按首核升序）
+soc_build_sig() {
+    soc_probe_policies | {
+        sbs_out=
+        while IFS="$TAB" read -r sbs_fc sbs_p sbs_nr sbs_hw sbs_cpus; do
+            [ -n "$sbs_nr" ] || continue
+            case "$sbs_hw" in ''|*[!0-9]*) continue ;; esac
+            sbs_out="$sbs_out$sbs_nr:$sbs_hw:"
+        done
+        printf '%s' "$sbs_out"
+    }
+}
+
+# 从已探测的 policy 列表文件生成拓扑指纹（避免重复探测）
+soc_sig_from_file() { # probe_file
+    ssf_out=
+    if [ -f "$1" ]; then
+        while IFS="$TAB" read -r ssf_fc ssf_p ssf_nr ssf_hw ssf_cpus; do
+            [ -n "$ssf_fc" ] || continue
+            case "$ssf_hw" in ''|*[!0-9]*) continue ;; esac
+            ssf_out="$ssf_out$ssf_nr:$ssf_hw:"
+        done < "$1"
+    fi
+    printf '%s' "$ssf_out"
+}
+
+profile_rows() { # soc
+    pr_n=0
+    if [ -f "$LG_MODDIR/soc_profiles.tsv" ]; then
+        pr_n=$(grep -c "^$1$TAB" "$LG_MODDIR/soc_profiles.tsv" 2>/dev/null)
+    fi
+    case "$pr_n" in ''|*[!0-9]*) pr_n=0 ;; esac
+    printf '%s' "$pr_n"
+}
+
+# 取出拓扑指纹里的簇核数序列（空格分隔）
+soc_sig_nrs() {
+    ssn_in=$1 ssn_out=
+    while [ -n "$ssn_in" ]; do
+        ssn_nr=${ssn_in%%:*}
+        case "$ssn_in" in
+            *:*) ssn_in=${ssn_in#*:} ;;
+            *) ssn_in= ;;
+        esac
+        case "$ssn_in" in
+            *:*) ssn_in=${ssn_in#*:} ;;
+            *) ssn_in= ;;
+        esac
+        [ -n "$ssn_nr" ] || break
+        ssn_out="$ssn_out $ssn_nr"
+    done
+    printf '%s' "$ssn_out"
+}
+
+# 运行期 policy 布局是否与 SoC 策略表一致（簇数量 + 每簇核数都相同）
+soc_layout_matches() { # soc [runtime_sig]
+    slm_file="$LG_MODDIR/soc_index.tsv"
+    [ -f "$slm_file" ] || return 1
+    slm_prof=$(grep "^$1$TAB" "$slm_file" 2>/dev/null | head -n 1 | cut -f2)
+    [ -n "$slm_prof" ] || return 1
+    slm_sig=${2:-$(soc_build_sig)}
+    [ -n "$slm_sig" ] || return 1
+    slm_a=$(soc_sig_nrs "$slm_prof")
+    slm_b=$(soc_sig_nrs "$slm_sig")
+    [ -n "$slm_a" ] && [ "$slm_a" = "$slm_b" ]
+}
+
+# 由策略表推算某模式相对硬件峰值的平均上限比例（百分比），用于自适应兜底
+soc_profile_ratio() { # soc mode
+    spr_soc=$1 spr_mode=$2
+    if [ "$spr_mode" = crazy ]; then printf '100'; return 0; fi
+    [ -f "$LG_MODDIR/soc_profiles.tsv" ] || { printf '0'; return 0; }
+    spr_sumc=0 spr_sumt=0
+    while IFS="$TAB" read -r sp_s sp_m sp_c sp_f sp_cap sp_typ; do
+        [ "$sp_s" = "$spr_soc" ] && [ "$sp_m" = "$spr_mode" ] || continue
+        case "$sp_cap" in ''|*[!0-9]*) continue ;; esac
+        case "$sp_typ" in ''|*[!0-9]*) continue ;; esac
+        [ "$sp_cap" -gt 0 ] && spr_sumc=$((spr_sumc + sp_cap))
+        spr_sumt=$((spr_sumt + sp_typ))
+    done <<EOF
+$(grep "^$spr_soc$TAB$spr_mode$TAB" "$LG_MODDIR/soc_profiles.tsv" 2>/dev/null)
+EOF
+    if [ "$spr_sumc" -le 0 ] || [ "$spr_sumt" -le 0 ]; then printf '0'; return 0; fi
+    printf '%s' "$(( (spr_sumc * 100 + spr_sumt / 2) / spr_sumt ))"
+}
+
+# 当前 SoC 实际会采用的策略来源：table（策略表）/ adaptive（按模型比例自适应）/ generic
+soc_served_strategy() { # soc [runtime_sig]
+    if [ "$1" = __generic__ ] || [ "$1" = "-" ] || [ -z "$1" ]; then printf 'generic'; return 0; fi
+    [ "$(profile_rows "$1")" -gt 0 ] || { printf 'generic'; return 0; }
+    scs_sig=${2:-$(soc_build_sig)}
+    [ -n "$scs_sig" ] || { printf 'generic'; return 0; }
+    if soc_layout_matches "$1" "$scs_sig"; then printf 'table'; else printf 'adaptive'; fi
+}
+
+# SoC 识别：属性别名 + 真实簇拓扑指纹（允许频点小偏差与属性伪装）
+detect_soc() {
+    dsp=$( { getprop ro.board.platform; getprop ro.soc.model; getprop ro.product.board; getprop ro.hardware; } 2>/dev/null | tr 'A-Z' 'a-z' | tr '\n' ' ')
+    ds_alias=
+    if [ -f "$LG_MODDIR/soc_alias.tsv" ]; then
+        while IFS="$TAB" read -r dak dasoc; do
+            case "$dak" in ''|\#*) continue ;; esac
+            case "$dsp" in *"$dak"*) ds_alias=$dasoc; break ;; esac
+        done < "$LG_MODDIR/soc_alias.tsv"
+    fi
+    ds_rt=$(soc_build_sig)
+    ds_best=
+    ds_bestscore=999999
+    if [ -n "$ds_rt" ] && [ -f "$LG_MODDIR/soc_index.tsv" ]; then
+        while IFS="$TAB" read -r dname dsig; do
+            case "$dname" in ''|\#*) continue ;; esac
+            ds_score=0
+            ds_ok=1
+            ds_rest=$dsig
+            ds_rtrest=$ds_rt
+            ds_pairs=0
+            while [ -n "$ds_rest" ] || [ -n "$ds_rtrest" ]; do
+                case "$ds_rest" in
+                    '') ds_cnr=; ds_cfreq= ;;
+                    *:*) ds_cnr=${ds_rest%%:*}; ds_rest=${ds_rest#*:}
+                         case "$ds_rest" in
+                             '') ds_cfreq= ;;
+                             *:*) ds_cfreq=${ds_rest%%:*}; ds_rest=${ds_rest#*:} ;;
+                             *) ds_cfreq=$ds_rest; ds_rest= ;;
+                         esac ;;
+                    *) ds_ok=0; break ;;
+                esac
+                case "$ds_rtrest" in
+                    '') ds_rnr=; ds_rfreq= ;;
+                    *:*) ds_rnr=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:}
+                         case "$ds_rtrest" in
+                             '') ds_rfreq= ;;
+                             *:*) ds_rfreq=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:} ;;
+                             *) ds_rfreq=$ds_rtrest; ds_rtrest= ;;
+                         esac ;;
+                    *) ds_ok=0; break ;;
+                esac
+                [ -n "$ds_cnr" ] && [ -n "$ds_rnr" ] || { ds_ok=0; break; }
+                [ "$ds_cnr" = "$ds_rnr" ] || { ds_ok=0; break; }
+                case "$ds_cfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
+                case "$ds_rfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
+                [ "$ds_cfreq" -gt 0 ] 2>/dev/null || { ds_ok=0; break; }
+                ds_diff=$((ds_rfreq - ds_cfreq))
+                [ "$ds_diff" -lt 0 ] && ds_diff=$((0 - ds_diff))
+                ds_score=$((ds_score + ds_diff * 1000 / ds_cfreq))
+                ds_pairs=$((ds_pairs + 1))
+            done
+            [ "$ds_ok" = 1 ] && [ "$ds_pairs" -gt 0 ] || continue
+            [ "$ds_score" -le 80 ] || continue
+            case "$dsp" in *"$dname"*) ds_score=$((ds_score - 500)) ;; esac
+            [ -n "$ds_alias" ] && [ "$ds_alias" = "$dname" ] && ds_score=$((ds_score - 5000))
+            if [ "$ds_score" -lt "$ds_bestscore" ]; then
+                ds_best=$dname
+                ds_bestscore=$ds_score
+            fi
+        done < "$LG_MODDIR/soc_index.tsv"
+    fi
+    if [ -n "$ds_best" ]; then
+        if [ -n "$ds_alias" ] && [ "$ds_alias" = "$ds_best" ]; then
+            printf '%s\talias' "$ds_best"
+        else
+            printf '%s\ttopology' "$ds_best"
+        fi
+    elif [ -n "$ds_alias" ] && [ -f "$LG_MODDIR/soc_profiles.tsv" ] && grep -q "^$ds_alias$TAB" "$LG_MODDIR/soc_profiles.tsv" 2>/dev/null; then
+        printf '%s\talias' "$ds_alias"
+    else
+        printf '__generic__\tgeneric'
+    fi
+}

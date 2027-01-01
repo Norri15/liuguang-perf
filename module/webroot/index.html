@@ -259,6 +259,13 @@
 
       <!-- ===================== 诊断 ===================== -->
       <section id="page-diag" class="page" data-page="diag" aria-label="诊断与日志" hidden>
+        <div class="section-title"><h2>SoC 与 CPU 策略</h2><span>运行时自动识别</span></div>
+        <article class="card" id="soc-card">
+          <div class="card-head"><h3 id="soc-name">读取中…</h3><span class="pill" id="soc-pill">—</span></div>
+          <p class="hint" id="soc-detail">正在读取平台配置与运行期 cpufreq policy…</p>
+          <div class="btn-row"><button id="btn-soc-redetect" class="btn ghost small" type="button">重新识别策略并应用</button></div>
+        </article>
+
         <div class="section-title"><h2>一键体检</h2><button id="btn-diag" class="btn ghost small" type="button">重新检测</button></div>
         <article class="card list-card"><div id="diag-list" class="diag-list"></div></article>
 
@@ -306,7 +313,7 @@
           <h3>纳西妲主题</h3>
           <p>WebUI 以草元素绿金、森林夜色与极光玻璃为基调，配有 Q 版纳西妲吉祥物与头像；图片全部随模块本地打包，不联网加载，支持深色与浅色两套配色。</p>
           <h3>能力边界</h3>
-          <p>不同厂商的 PPM / 私有温控仍可能覆盖写入；没有对应功耗模型的设备会退化为通用百分比上限（55/75/90/95/100%）。本模块不保证所有机型的 GPU / DDR 节点可写，也不提供线程调度与屏幕刷新率接管。</p>
+          <p>不同厂商的 PPM / 私有温控仍可能覆盖写入；没有对应功耗模型的设备会退化为通用百分比上限（55/75/90/95/100%）。骁龙 8 Gen 3 及以上（8 Gen 3 / 8s Gen 3 / 8 Elite / 8 Gen 5 / 8 Elite Gen 5 / 8 Elite Gen 6 等）按运行期 cpufreq policy 自动识别：簇布局一致时走策略表，布局不同（for Galaxy 合并簇、屏蔽核或超频变体）时按模型各档比例自适应折算，频点偏差超过 2% 的簇等比校正。本模块不保证所有机型的 GPU / DDR 节点可写。</p>
         </article>
       </section>
     </main>

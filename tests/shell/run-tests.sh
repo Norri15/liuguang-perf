@@ -528,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.2.0"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.0"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -857,6 +857,142 @@ sed 's/^tempwall_l2=.*/tempwall_l2=85/' "$WORK/tw_good.conf" > "$WORK/sd/Downloa
 ctrl import >/dev/null 2>&1
 ck_fail $? "拒绝打乱顺序的温度墙备份"
 ck_contains "乱序温度墙备份不改配置" "$(ctrl status)" "tempwall_l2${TAB}80"
+
+# =====================================================================
+# 9. 骁龙 8 Gen 3 及以上：policy 自动识别 / 策略表 / 自适应折算 / 频点校正
+# =====================================================================
+printf '== 9. 骁龙8 Gen 3+ 自动识别策略 ==\n'
+
+# 9.1 骁龙 8 Elite（SM8750，6×3.53 + 2×4.32）：拓扑指纹自动识别 + 策略表
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+mk_policy policy0 "0 1 2 3 4 5" 3530000 "1000000 2000000 2496087 3064739 3530000"
+mk_policy policy6 "6 7" 4320000 "1000000 2000000 3054701 3750616 4320000"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "8 Elite 拓扑识别" "$out" "soc${TAB}sdm8elite"
+ck_contains "8 Elite 来源 topology" "$out" "source${TAB}topology"
+ck_contains "8 Elite 策略表" "$out" "strategy${TAB}table"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "8 Elite performance 簇0" "2496087" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "8 Elite performance 簇1" "3054701" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+ck "8 Elite 来源 table" "table" "$(cat "$WORK/rt/state/applied_source" 2>/dev/null)"
+sh "$MOD/script/cpu_policy.sh" apply crazy 100 >/dev/null 2>&1
+ck "8 Elite crazy 簇1 硬件峰值" "4320000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+
+# 9.2 骁龙 8 Elite Gen 5（SM8850，6×3.62 + 2×4.60）：新平台配置 + 拓扑识别
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+mk_policy policy0 "0 1 2 3 4 5" 3620000 "1100000 2760224 3620000"
+mk_policy policy6 "6 7" 4600000 "1400000 3507467 4600000"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "8 Elite Gen 5 拓扑识别" "$out" "soc${TAB}sdm8e5"
+ck_contains "8 Elite Gen 5 策略表" "$out" "strategy${TAB}table"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "8 Elite Gen 5 performance 簇0" "2760224" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "8 Elite Gen 5 performance 簇1" "3507467" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+
+# 9.3 骁龙 8 Gen 5（SM8845，6×3.32 + 2×3.80）：属性别名 + 拓扑识别
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+printf 'ro.soc.model=SM8845\nro.board.platform=canoe\nro.hardware=alor\n' > "$FX/props"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "8 Gen 5 属性别名识别" "$out" "soc${TAB}sdm8g5"
+ck_contains "8 Gen 5 来源 alias" "$out" "source${TAB}alias"
+mk_policy policy0 "0 1 2 3 4 5" 3320000 "1000000 2465467 3320000"
+mk_policy policy6 "6 7" 3800000 "1200000 2821920 3800000"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "8 Gen 5 拓扑识别" "$out" "soc${TAB}sdm8g5"
+ck_contains "8 Gen 5 策略表" "$out" "strategy${TAB}table"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "8 Gen 5 performance 簇0" "2465467" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "8 Gen 5 performance 簇1" "2821920" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+
+# 9.4 for Galaxy 变体：3 簇（2+5+1，两档 A720 合并）→ 自动转自适应折算
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+printf 'ro.soc.model=SM8650\nro.board.platform=pineapple\n' > "$FX/props"
+mk_policy policy0 "0 1" 2270000 "500000 681000 794500 1679800 1997600 2270000"
+mk_policy policy2 "2 3 4 5 6" 3150000 "500000 945000 1102500 2331000 2772000 3150000"
+mk_policy policy7 "7" 3390000 "500000 1017000 1186500 2508600 2983200 3390000"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "合并簇别名识别 sdm8g3" "$out" "soc${TAB}sdm8g3"
+ck_contains "合并簇识别为自适应" "$out" "strategy${TAB}adaptive"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "自适应 performance 簇0 74%" "1679800" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "自适应 performance 簇1 74%" "2331000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy2/scaling_max_freq")"
+ck "自适应 performance 簇2 74%" "2508600" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+ck "自适应来源 adaptive" "adaptive" "$(cat "$WORK/rt/state/applied_source" 2>/dev/null)"
+sh "$MOD/script/cpu_policy.sh" apply balance 100 >/dev/null 2>&1
+ck "自适应 balance 35% 簇0" "794500" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "自适应 balance 35% 簇1" "1102500" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy2/scaling_max_freq")"
+ck "自适应 balance 35% 簇2" "1186500" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+sh "$MOD/script/cpu_policy.sh" apply powersave 100 >/dev/null 2>&1
+ck "自适应 powersave 30% 簇0" "681000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+sh "$MOD/script/cpu_policy.sh" apply fast 100 >/dev/null 2>&1
+ck "自适应 fast 88% 簇2" "2983200" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+sh "$MOD/script/cpu_policy.sh" apply crazy 100 >/dev/null 2>&1
+ck "自适应 crazy 簇2 峰值" "3390000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+ck_contains "状态 soc_strategy=adaptive" "$(ctrl status)" "soc_strategy${TAB}adaptive"
+ck_contains "诊断 CPU 策略 自适应" "$(ctrl diag)" "自适应模式"
+ck_contains "诊断 CPUFreq 自动识别 3 个 policy" "$(ctrl diag)" "自动识别 3 个 policy"
+out=$(ctrl redetect 2>&1)
+ck_contains "redetect 返回自适应" "$out" "ok${TAB}redetect${TAB}sdm8g3${TAB}alias${TAB}adaptive${TAB}20"
+
+# 9.5 频点自适应：8 Elite for Galaxy（超大核 4.47GHz）table 模式按 4.47/4.32 等比放大上限
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+mk_policy policy0 "0 1 2 3 4 5" 3530000 "1000000 2000000 2496087 3530000"
+mk_policy policy6 "6 7" 4470000 "1000000 2000000 3160767 4470000"
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "8 Elite 超频版拓扑识别" "$out" "soc${TAB}sdm8elite"
+ck_contains "8 Elite 超频版仍为策略表" "$out" "strategy${TAB}table"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "超频版簇0 不缩放" "2496087" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "超频版簇1 按频点等比校正" "3160767" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+
+# 9.6 拓扑变化后自动重新识别并应用（无需重新 init）
+fresh_init
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+mk_policy policy0 "0 1 2 3 4 5" 3620000 "1100000 2760224 3620000"
+mk_policy policy6 "6 7" 4600000 "1400000 3507467 4600000"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck_contains "拓扑变化自动改识别 sdm8e5" "$(ctrl status)" "soc${TAB}sdm8e5"
+ck_contains "拓扑变化后策略 table" "$(ctrl status)" "soc_strategy${TAB}table"
+ck "拓扑变化后自动应用簇0" "2760224" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "拓扑变化后自动应用簇1" "3507467" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq")"
+
+# 9.7 旧内核仅暴露 cpuN/cpufreq 时的 policy 回退识别
+fresh
+rm -rf "$FX/sys/devices/system/cpu/cpufreq"
+mkdir -p "$FX/sys/devices/system/cpu/cpufreq"
+for spec in "0|0 1|2270000|300000 700000 792718 2270000" "2|2 3 4|3150000|400000 1000000 1100028 3150000" "5|5 6|2960000|400000 1000000 1033677 2960000" "7|7|3300000|500000 1100000 1152410 3300000"; do
+    c=${spec%%|*}; rest=${spec#*|}
+    rel=${rest%%|*}; rest=${rest#*|}
+    hw=${rest%%|*}; opp=${rest#*|}
+    d="$FX/sys/devices/system/cpu/cpu$c/cpufreq"
+    mkdir -p "$d"
+    printf '%s\n' "$rel" > "$d/related_cpus"
+    printf '%s\n' "$hw" > "$d/cpuinfo_max_freq"
+    printf '%s\n' "$opp" > "$d/scaling_available_frequencies"
+    min=${opp%% *}
+    printf '%s\n' "$min" > "$d/scaling_min_freq"
+    printf '%s\n' "$hw" > "$d/scaling_max_freq"
+    printf '%s\n' "$hw" > "$d/scaling_cur_freq"
+done
+out=$(LG_NOW=$T sh "$MOD/script/control.sh" init 2>&1)
+ck_contains "cpuN/cpufreq 回退识别 sdm8g3" "$out" "soc${TAB}sdm8g3"
+ck_contains "cpuN/cpufreq 回退 strategy table" "$out" "strategy${TAB}table"
+sh "$MOD/script/cpu_policy.sh" apply balance 100 >/dev/null 2>&1
+ck "cpuN/cpufreq 回退写入簇0" "792718" "$(cat "$FX/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")"
+ck "cpuN/cpufreq 回退写入簇2" "1033677" "$(cat "$FX/sys/devices/system/cpu/cpu5/cpufreq/scaling_max_freq")"
+ck "cpuN/cpufreq 回退来源 table" "table" "$(cat "$WORK/rt/state/applied_source" 2>/dev/null)"
+ck_contains "cpuN/cpufreq 回退 status 策略 table" "$(ctrl status)" "soc_strategy${TAB}table"
 
 # =====================================================================
 # 汇总

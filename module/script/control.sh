@@ -121,109 +121,6 @@ current_mode() {
     fi
 }
 
-# ---------- SoC 识别：属性别名 + 真实簇拓扑指纹 ----------
-build_rt_sig() {
-    brs_sig=
-    for brs_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
-        [ -d "$brs_p" ] || continue
-        brs_rel=$(cat "$brs_p/related_cpus" 2>/dev/null)
-        brs_nr=0
-        for brs_c in $brs_rel; do
-            case "$brs_c" in ''|*[!0-9]*) continue ;; esac
-            brs_nr=$((brs_nr + 1))
-        done
-        [ "$brs_nr" -le 0 ] && brs_nr=1
-        brs_hw=$(cat "$brs_p/cpuinfo_max_freq" 2>/dev/null)
-        case "$brs_hw" in ''|*[!0-9]*) continue ;; esac
-        brs_sig="$brs_sig$brs_nr:$brs_hw:"
-    done
-    printf '%s' "$brs_sig"
-}
-
-detect_soc() {
-    dsp=$( { getprop ro.board.platform; getprop ro.soc.model; getprop ro.product.board; getprop ro.hardware; } 2>/dev/null | tr 'A-Z' 'a-z' | tr '\n' ' ')
-    ds_alias=
-    if [ -f "$ALIAS" ]; then
-        while IFS="$TAB" read -r dak dasoc; do
-            case "$dak" in ''|\#*) continue ;; esac
-            case "$dsp" in *"$dak"*) ds_alias=$dasoc; break ;; esac
-        done < "$ALIAS"
-    fi
-    ds_rt=$(build_rt_sig)
-    ds_best=
-    ds_bestscore=999999
-    if [ -n "$ds_rt" ] && [ -f "$INDEX" ]; then
-        while IFS="$TAB" read -r dname dsig; do
-            case "$dname" in ''|\#*) continue ;; esac
-            ds_score=0
-            ds_ok=1
-            ds_rest=$dsig
-            ds_rtrest=$ds_rt
-            ds_pairs=0
-            while [ -n "$ds_rest" ] || [ -n "$ds_rtrest" ]; do
-                case "$ds_rest" in
-                    '') ds_cnr=; ds_cfreq= ;;
-                    *:*) ds_cnr=${ds_rest%%:*}; ds_rest=${ds_rest#*:}
-                         case "$ds_rest" in
-                             '') ds_cfreq= ;;
-                             *:*) ds_cfreq=${ds_rest%%:*}; ds_rest=${ds_rest#*:} ;;
-                             *) ds_cfreq=$ds_rest; ds_rest= ;;
-                         esac ;;
-                    *) ds_ok=0; break ;;
-                esac
-                case "$ds_rtrest" in
-                    '') ds_rnr=; ds_rfreq= ;;
-                    *:*) ds_rnr=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:}
-                         case "$ds_rtrest" in
-                             '') ds_rfreq= ;;
-                             *:*) ds_rfreq=${ds_rtrest%%:*}; ds_rtrest=${ds_rtrest#*:} ;;
-                             *) ds_rfreq=$ds_rtrest; ds_rtrest= ;;
-                         esac ;;
-                    *) ds_ok=0; break ;;
-                esac
-                [ -n "$ds_cnr" ] && [ -n "$ds_rnr" ] || { ds_ok=0; break; }
-                [ "$ds_cnr" = "$ds_rnr" ] || { ds_ok=0; break; }
-                case "$ds_cfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
-                case "$ds_rfreq" in ''|*[!0-9]*) ds_ok=0; break ;; esac
-                [ "$ds_cfreq" -gt 0 ] 2>/dev/null || { ds_ok=0; break; }
-                ds_diff=$((ds_rfreq - ds_cfreq))
-                [ "$ds_diff" -lt 0 ] && ds_diff=$((0 - ds_diff))
-                ds_score=$((ds_score + ds_diff * 1000 / ds_cfreq))
-                ds_pairs=$((ds_pairs + 1))
-            done
-            [ "$ds_ok" = 1 ] && [ "$ds_pairs" -gt 0 ] || continue
-            [ "$ds_score" -le 250 ] || continue
-            case "$dsp" in *"$dname"*) ds_score=$((ds_score - 500)) ;; esac
-            [ -n "$ds_alias" ] && [ "$ds_alias" = "$dname" ] && ds_score=$((ds_score - 5000))
-            if [ "$ds_score" -lt "$ds_bestscore" ]; then
-                ds_best=$dname
-                ds_bestscore=$ds_score
-            fi
-        done < "$INDEX"
-    fi
-    if [ -n "$ds_best" ]; then
-        if [ -n "$ds_alias" ] && [ "$ds_alias" = "$ds_best" ]; then
-            printf '%s\talias' "$ds_best"
-        else
-            printf '%s\ttopology' "$ds_best"
-        fi
-    elif [ -n "$ds_alias" ] && [ -f "$TABLE" ] && grep -q "^$ds_alias$TAB" "$TABLE" 2>/dev/null; then
-        printf '%s\talias' "$ds_alias"
-    else
-        printf '__generic__\tgeneric'
-    fi
-}
-
-profile_rows() { # soc
-    if [ -f "$TABLE" ]; then
-        pr_n=$(grep -c "^$1$TAB" "$TABLE" 2>/dev/null)
-        case "$pr_n" in ''|*[!0-9]*) pr_n=0 ;; esac
-        printf '%s' "$pr_n"
-    else
-        printf '0'
-    fi
-}
-
 # ---------- init ----------
 cmd_init() {
     ensure_defaults || fail "无法创建运行时目录 $RUNTIME"
@@ -232,11 +129,33 @@ cmd_init() {
     di=$(detect_soc)
     di_soc=${di%%"$TAB"*}
     di_src=${di#*"$TAB"}
+    di_sig=$(soc_build_sig)
     conf_set soc "$di_soc"
     conf_set soc_source "$di_src"
+    if [ -n "$di_sig" ]; then conf_set soc_sig "$di_sig"; else rm -f "$CONF/soc_sig" 2>/dev/null; fi
     di_rows=$(profile_rows "$di_soc")
-    lg_log info boot "初始化完成：SoC=${di_soc}（${di_src}），策略表 ${di_rows} 行"
-    printf 'soc\t%s\nsource\t%s\nrows\t%s\n' "$di_soc" "$di_src" "$di_rows"
+    di_strat=$(soc_served_strategy "$di_soc" "$di_sig")
+    lg_log info boot "初始化完成：SoC=${di_soc}（${di_src}），策略表 ${di_rows} 行，策略 ${di_strat}"
+    printf 'soc\t%s\nsource\t%s\nrows\t%s\nstrategy\t%s\n' "$di_soc" "$di_src" "$di_rows" "$di_strat"
+}
+
+# 重新识别 SoC / 运行期 cpufreq policy 并立即按当前配置应用一次
+cmd_redetect() {
+    ensure_defaults || fail "无法创建运行时目录 $RUNTIME"
+    rd_det=$(detect_soc)
+    rd_soc=${rd_det%%"$TAB"*}
+    rd_src=${rd_det#*"$TAB"}
+    rd_sig=$(soc_build_sig)
+    conf_set soc "$rd_soc"
+    conf_set soc_source "$rd_src"
+    if [ -n "$rd_sig" ]; then conf_set soc_sig "$rd_sig"; else rm -f "$CONF/soc_sig" 2>/dev/null; fi
+    rd_rows=$(profile_rows "$rd_soc")
+    rd_strat=$(soc_served_strategy "$rd_soc" "$rd_sig")
+    lg_log info boot "重新识别 SoC=${rd_soc}（${rd_src}），策略表 ${rd_rows} 行，策略 ${rd_strat}"
+    if flag_on enabled; then
+        sh "$ENGINE" tick >/dev/null 2>&1 || :
+    fi
+    printf 'ok\tredetect\t%s\t%s\t%s\t%s\n' "$rd_soc" "$rd_src" "$rd_strat" "$rd_rows"
 }
 
 # ---------- status ----------
@@ -257,6 +176,21 @@ cmd_status() {
     printf 'soc\t%s\n' "$cs_soc"
     printf 'soc_source\t%s\n' "$cs_src"
     printf 'profile_rows\t%s\n' "$cs_rows"
+    cs_plist=$(soc_probe_policies)
+    cs_pn=0
+    cs_sig=
+    while IFS="$TAB" read -r cs_fc cs_pp cs_pnr cs_phw cs_pcs; do
+        [ -n "$cs_fc" ] || continue
+        cs_pn=$((cs_pn + 1))
+        cs_sig="$cs_sig$cs_pnr:$cs_phw:"
+    done <<EOF
+$cs_plist
+EOF
+    [ -n "$cs_sig" ] || cs_sig=$(conf_get soc_sig '')
+    cs_strat=$(soc_served_strategy "$cs_soc" "$cs_sig")
+    printf 'soc_strategy\t%s\n' "$cs_strat"
+    printf 'soc_topology\t%s\n' "$cs_sig"
+    printf 'policy_count\t%s\n' "$cs_pn"
     printf 'daemon\t%s\n' "$cs_daemon"
     printf 'enabled\t%s\n' "$(conf_get enabled on)"
     printf 'mode\t%s\n' "$cs_mode"
@@ -787,21 +721,33 @@ cmd_diag() {
     else
         printf 'd\twarn\tSoC 功耗模型\t未匹配到平台配置，使用通用百分比上限（55/75/90/95/100%%）\n'
     fi
-    # cpufreq 节点
-    di_pn=0; di_pw=0
-    for di_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
-        [ -d "$di_p" ] || continue
-        [ -e "$di_p/scaling_max_freq" ] || continue
+    # cpufreq 节点（运行期自动探测 policy，兼容 policy* 与 cpuN/cpufreq）
+    di_pinfo=$(soc_probe_policies)
+    di_pn=0; di_pw=0; di_psum=
+    while IFS="$TAB" read -r di_fc di_pp di_pnr di_phw di_pcs; do
+        [ -n "$di_fc" ] || continue
         di_pn=$((di_pn + 1))
-        [ -w "$di_p/scaling_max_freq" ] && di_pw=$((di_pw + 1))
-    done
+        [ -e "$di_pp/scaling_max_freq" ] && [ -w "$di_pp/scaling_max_freq" ] && di_pw=$((di_pw + 1))
+        di_psum="${di_psum:+$di_psum、}${di_pnr}核@$((di_phw / 1000))MHz"
+    done <<EOF
+$di_pinfo
+EOF
+    di_sumtxt=
+    [ -n "$di_psum" ] && di_sumtxt="（${di_psum}）"
     if [ "$di_pn" -eq 0 ]; then
         printf 'd\tfail\tCPUFreq 节点\t未发现 scaling_max_freq，模块无法限制频率\n'
     elif [ "$di_pw" -eq "$di_pn" ]; then
-        printf 'd\tok\tCPUFreq 节点\t%s 个簇的上限节点存在且可写\n' "$di_pn"
+        printf 'd\tok\tCPUFreq 节点\t自动识别 %s 个 policy%s，上限节点全部可写\n' "$di_pn" "$di_sumtxt"
     else
-        printf 'd\twarn\tCPUFreq 节点\t%s/%s 个簇的上限节点可写，其余可能依赖 MTK PPM 兜底\n' "$di_pw" "$di_pn"
+        printf 'd\twarn\tCPUFreq 节点\t自动识别 %s 个 policy（%s/%s 个上限节点可写），其余可能依赖 MTK PPM 兜底\n' "$di_pn" "$di_pw" "$di_pn"
     fi
+    # 自动策略来源
+    di_strat=$(soc_served_strategy "$di_soc" "$(conf_get soc_sig '')")
+    case "$di_strat" in
+        table) printf 'd\tok\tCPU 策略\t策略表驱动（运行期簇布局与 %s 配置一致，按真实 OPP 选频）\n' "$di_soc" ;;
+        adaptive) printf 'd\tok\tCPU 策略\t自适应模式（运行期簇布局与 %s 配置不同，按该模型各档比例 × 各 policy 真实最高频点折算）\n' "$di_soc" ;;
+        *) printf 'd\twarn\tCPU 策略\t未匹配到平台功耗模型，使用通用百分比上限（55/75/90/95/100%%）\n' ;;
+    esac
     # 热区
     di_tz=0; di_tzy=0
     for di_z in "$SYSFS"/class/thermal/thermal_zone*; do
@@ -1141,6 +1087,13 @@ cmd_device() {
     printf 'kv\tdevice\t架构\t%s\n' "$(dv_prop ro.product.cpu.abi)"
     printf 'kv\tdevice\t平台\t%s / %s\n' "$(dv_prop ro.board.platform)" "$(dv_prop ro.soc.model)"
     printf 'kv\tdevice\tSoC 配置\t%s（%s）\n' "$dv_soc" "$dv_src"
+    dv_strat=$(soc_served_strategy "$dv_soc" "$(conf_get soc_sig '')")
+    case "$dv_strat" in
+        table) dv_stxt='table（策略表）' ;;
+        adaptive) dv_stxt='adaptive（自适应折算）' ;;
+        *) dv_stxt='generic（通用百分比）' ;;
+    esac
+    printf 'kv\tdevice\t应用策略\t%s\n' "$dv_stxt"
     printf 'kv\tdevice\t内存\t%s MB\n' "${dv_mem:-未知}"
     printf 'kv\tmodule\t版本\t%s\n' "$VERSION"
     printf 'kv\tmodule\t模块 ID\tliuguang_perf\n'
@@ -1149,6 +1102,7 @@ cmd_device() {
 # ---------- 分发 ----------
 case "$1" in
     init) cmd_init ;;
+    redetect) cmd_redetect ;;
     status) cmd_status ;;
     snapshot) cmd_snapshot ;;
     history) cmd_history "${2:-180}" ;;

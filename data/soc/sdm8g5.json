@@ -1,0 +1,98 @@
+{
+    "meta": {
+        "name": "Snapdragon 8 Gen 5 (SM8845) [规格折算]",
+        "author": "依据公开规格（2×3.80GHz + 6×3.32GHz）估算功耗模型，需真机校准"
+    },
+    "modules": {
+        "cpu": {
+            "enable": true,
+            "powerModel": [
+                {
+                    "nr": 6,
+                    "typicalFreq": 3.32,
+                    "typicalPower": 1.6,
+                    "sweetFreq": 2.5,
+                    "plainFreq": 1.85,
+                    "freeFreq": 1.0,
+                    "efficiency": 300
+                },
+                {
+                    "nr": 2,
+                    "typicalFreq": 3.8,
+                    "typicalPower": 2.0,
+                    "sweetFreq": 2.9,
+                    "plainFreq": 2.1,
+                    "freeFreq": 1.2,
+                    "efficiency": 450
+                }
+            ]
+        },
+        "sched": {
+            "enable": true,
+            "cpumask": {
+                "all": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7
+                ],
+                "c0": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5
+                ],
+                "c1": [
+                    6,
+                    7
+                ]
+            }
+        }
+    },
+    "initials": {
+        "cpu": {
+            "latencyTime": 0.5,
+            "slowLimitPower": 4.0,
+            "fastLimitPower": 8.0,
+            "margin": 0.18
+        }
+    },
+    "presets": {
+        "balance": {
+            "*": {
+                "cpu.slowLimitPower": 2.0,
+                "cpu.fastLimitPower": 2.0
+            }
+        },
+        "powersave": {
+            "*": {
+                "cpu.slowLimitPower": 1.0,
+                "cpu.fastLimitPower": 1.0
+            }
+        },
+        "performance": {
+            "*": {
+                "cpu.slowLimitPower": 7.5,
+                "cpu.fastLimitPower": 7.5
+            }
+        },
+        "fast": {
+            "*": {
+                "cpu.slowLimitPower": 7.5,
+                "cpu.fastLimitPower": 7.5
+            }
+        },
+        "crazy": {
+            "*": {
+                "cpu.slowLimitPower": 999.0,
+                "cpu.fastLimitPower": 999.0
+            }
+        }
+    }
+}

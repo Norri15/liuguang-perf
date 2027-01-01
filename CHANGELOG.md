@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.3.0（2027-01-01，versionCode 202701014）
+
+新增 **骁龙 8 Gen 3 及以上自动识别 cpufreq policy 并应用策略**：覆盖 8 Gen 3 / 8s Gen 3 / 8 Elite / 8 Gen 5 / 8 Elite Gen 5 / 8 Elite Gen 6 / 8 Elite Extreme Gen 6，布局不一致自动转自适应折算，频点偏差自动等比校正。
+
+### 骁龙 8 Gen 3+ 自动识别策略
+
+- **新增平台**：`sdm8g5`（Snapdragon 8 Gen 5，SM8845，6×3.32 + 2×3.80GHz）与 `sdm8e5`（Snapdragon 8 Elite Gen 5，SM8850，6×3.62 + 2×4.60GHz），依据高通公开规格折算功耗模型；修正 `sdm8elite`（SM8750）、`sdm8e6`（SM8950）、`sdm8e6x`（SM8975）的 cpumask，使簇首核与 6+2 / 3+3+2 核心编号对齐（修复 8 Elite 系列策略上限错写到性能簇的问题）。别名修正 `sm8850 → sdm8e5`、`sm8950 → sdm8e6`、`sm8975 → sdm8e6x`，新增 `sm8845 / canoe → sdm8g5`。
+- **运行期 policy 探测**（`common.sh`）：新增 `soc_probe_policies` / `soc_build_sig` / `soc_sig_from_file` / `soc_layout_matches` / `soc_profile_ratio` / `soc_served_strategy`，支持 `related_cpus` / `affected_cpus`，按首核数字排序，兼容 `cpuN/cpufreq` 旧内核回退；每次 `apply` / `status` 只探测一次复用到全部路径。
+- **自动应用三策略**（`cpu_policy.sh`）：运行期 policy 簇数量与每簇核数匹配平台配置 → `table`（策略表 + 某簇真实最高频与模型典型频偏差 >2% 时等比校正）；匹配到平台但布局不同（for Galaxy 合并簇 / 屏蔽核）→ `adaptive`（该 SoC 策略表各档平均比例 × 各 policy 真实最高频点，温控系数继续相乘）；否则 `generic` 通用百分比。
+- **自动重新识别**：`init` 写 `conf/soc_sig`；`apply` 检测到拓扑变化 / 首次升级缺少 `soc_sig` / 已存 SoC 无策略表时自动重新识别并写入；新增 `control.sh redetect` 与 WebUI 诊断页「重新识别策略并应用」按钮。
+- **可观测性**：`status` 新增 `soc_strategy`、`soc_topology`、`policy_count`；`diag` 重写「CPUFreq 节点」项显示自动识别到的各 policy 核数与最高频并新增「CPU 策略」项；`device` 新增「应用策略」；WebUI 诊断页顶部新增「SoC 与 CPU 策略」卡片，调校页在自适应模式补充说明。
+- **测试**：shell 回归 247 → **294 项**（新增第 9 节：8 Elite / 8 Elite Gen 5 / 8 Gen 5 识别与上限、for Galaxy 3 簇自适应 74/35/30/88% 与 `redetect`、8 Elite for Galaxy 4.47GHz 等比校正、拓扑变化自动重识别并应用、`cpuN/cpufreq` 回退），`core.js` 单测 77 → **79 项**；bash 与 dash 均通过，`shellcheck -S error` 无错。
+- **文档与截图**：README 新增「骁龙 8 Gen 3 及以上自动识别策略」章节与边界说明，`module.prop` 版本 v1.3.0（versionCode 202701014），重新生成 `docs/screenshots/diag.png`（540×1700）与 `about.png`（540×1820）。
+
 ## v1.2.0（2027-01-01，versionCode 202701013）
 
 新增**温度墙调整**：性能系（性能 / 极速 / 狂暴）的温控触发温度改为可自定义，默认关闭、内置值不变。

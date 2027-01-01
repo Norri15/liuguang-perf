@@ -46,21 +46,45 @@ snapshot_boot() {
 
 find_policy() { # cluster_idx first_cpu
     fp_idx=$1 fp_fc=$2
+    fp_list=${LG_POLICY_LIST:-}
+    fp_tmp=
+    if [ -z "$fp_list" ] || [ ! -f "$fp_list" ]; then
+        fp_tmp="$RUNTIME/.findpolicy.$$"
+        soc_probe_policies > "$fp_tmp" 2>/dev/null
+        fp_list=$fp_tmp
+    fi
+    # 运行期自动探测：按首核数字匹配（兼容 policy* 与 cpuN/cpufreq，不受 policy10 字典序影响）
+    while IFS="$TAB" read -r fp_xfc fp_xp fp_xnr fp_xhw fp_xcpus; do
+        [ -n "$fp_xfc" ] || continue
+        if [ "$fp_fc" -ge 0 ] 2>/dev/null && [ "$fp_xfc" = "$fp_fc" ]; then
+            printf '%s' "$fp_xp"
+            [ -n "$fp_tmp" ] && rm -f "$fp_tmp" 2>/dev/null
+            return 0
+        fi
+    done < "$fp_list"
     if [ "$fp_fc" -ge 0 ] 2>/dev/null; then
         for fp_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
             [ -d "$fp_p" ] || continue
             fp_rel=$(cat "$fp_p/related_cpus" 2>/dev/null)
             case " $fp_rel " in
-                *" $fp_fc "*) printf '%s' "$fp_p"; return 0 ;;
+                *" $fp_fc "*)
+                    printf '%s' "$fp_p"
+                    [ -n "$fp_tmp" ] && rm -f "$fp_tmp" 2>/dev/null
+                    return 0 ;;
             esac
         done
     fi
     fp_n=0
-    for fp_p in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
-        [ -d "$fp_p" ] || continue
-        if [ "$fp_n" = "$fp_idx" ]; then printf '%s' "$fp_p"; return 0; fi
+    while IFS="$TAB" read -r fp_xfc fp_xp fp_xnr fp_xhw fp_xcpus; do
+        [ -n "$fp_xfc" ] || continue
+        if [ "$fp_n" = "$fp_idx" ]; then
+            printf '%s' "$fp_xp"
+            [ -n "$fp_tmp" ] && rm -f "$fp_tmp" 2>/dev/null
+            return 0
+        fi
         fp_n=$((fp_n + 1))
-    done
+    done < "$fp_list"
+    [ -n "$fp_tmp" ] && rm -f "$fp_tmp" 2>/dev/null
     return 1
 }
 
@@ -172,23 +196,57 @@ do_apply() { # mode [thermal_pct]
     lock_acquire cpu_policy 20 || { cpu_log "另一个 CPU 策略实例正在运行，跳过模式 $aa_mode"; return 1; }
     ppm_clear
     snapshot_boot || :
-    aa_soc=$(conf_get soc __generic__)
+    # 每拍只探测一次运行期 cpufreq policy，后续自动识别 / 策略表 / 自适应 / 通用兜底共用
+    aa_plist="$RUNTIME/.policies.$$"
+    soc_probe_policies > "$aa_plist" 2>/dev/null
+    aa_sig=$(soc_sig_from_file "$aa_plist")
+    aa_soc=$(conf_get soc '')
+    aa_saved_sig=$(conf_get soc_sig '')
+    # 自动识别：首次升级（无 soc_sig）、拓扑变化（系统更新 / 换机恢复）或旧 SoC 无策略表时重新匹配
+    if [ -n "$aa_sig" ]; then
+        if [ -z "$aa_saved_sig" ] || [ "$aa_sig" != "$aa_saved_sig" ] || [ -z "$aa_soc" ] ||
+           { [ "$aa_soc" != __generic__ ] && [ "$(profile_rows "$aa_soc")" -le 0 ]; }; then
+            aa_det=$(detect_soc)
+            aa_dsoc=${aa_det%%"$TAB"*}
+            aa_dsrc=${aa_det#*"$TAB"}
+            conf_set soc "$aa_dsoc"
+            conf_set soc_source "$aa_dsrc"
+            conf_set soc_sig "$aa_sig"
+            cpu_log "自动识别 SoC=${aa_dsoc}（${aa_dsrc}），运行期拓扑 ${aa_sig}"
+            aa_soc=$aa_dsoc
+        fi
+    elif [ -z "$aa_soc" ]; then
+        aa_soc=__generic__
+    fi
     aa_ok=0
     aa_fail=0
     aa_rows="$RUNTIME/.rows.$$"
     : > "$aa_rows" 2>/dev/null
-    if [ -f "$TABLE" ]; then
-        # 用 grep 先筛出本 SoC + 模式的几行，避免在 shell 里逐行扫 1400 行全表
+    if [ -f "$TABLE" ] && [ "$aa_soc" != __generic__ ]; then
+        # 用 grep 先筛出本 SoC + 模式的几行，避免在 shell 里逐行扫全表
         grep "^$aa_soc$TAB$aa_mode$TAB" "$TABLE" 2>/dev/null | cut -f3-6 > "$aa_rows"
     fi
-    aa_src=generic
+    aa_strat=generic
     if [ -s "$aa_rows" ]; then
-        aa_src=table
+        if soc_layout_matches "$aa_soc" "$aa_sig"; then aa_strat=table; else aa_strat=adaptive; fi
+    fi
+    aa_src=$aa_strat
+    if [ "$aa_strat" = table ]; then
+        LG_POLICY_LIST="$aa_plist"
         while IFS="$TAB" read -r ci fc cap typ; do
             aa_policy=$(find_policy "$ci" "$fc") || { cpu_log "找不到簇 $ci（首核 $fc）的 cpufreq policy"; aa_fail=$((aa_fail + 1)); continue; }
             aa_hw=$(cat "$aa_policy/cpuinfo_max_freq" 2>/dev/null)
             case "$aa_hw" in ''|*[!0-9]*) aa_fail=$((aa_fail + 1)); continue ;; esac
             aa_cap=$cap
+            if [ "$aa_cap" -gt 0 ] 2>/dev/null && [ "$typ" -gt 0 ] 2>/dev/null; then
+                # 频点自适应：真实最高频与模型典型频偏差超过 2%（如 for Galaxy 超频版）时等比校正上限
+                aa_dd=$((aa_hw - typ))
+                [ "$aa_dd" -lt 0 ] && aa_dd=$((0 - aa_dd))
+                if [ $((aa_dd * 100)) -gt $((typ * 2)) ]; then
+                    aa_cap=$((cap * aa_hw / typ))
+                    [ "$aa_cap" -le 0 ] && aa_cap=$cap
+                fi
+            fi
             [ "$aa_cap" -le 0 ] 2>/dev/null && aa_cap=$aa_hw
             if [ "$aa_pct" -lt 100 ] 2>/dev/null; then
                 aa_th=$((aa_hw * aa_pct / 100))
@@ -203,6 +261,30 @@ do_apply() { # mode [thermal_pct]
                 cpu_log "簇 $ci 写上限失败：目标 ${aa_cap}kHz，选中 ${aa_target}kHz（标准节点与 PPM 均被拒）"
             fi
         done < "$aa_rows"
+    elif [ "$aa_strat" = adaptive ]; then
+        # 运行期 policy 布局与该 SoC 策略表不同（例如 for Galaxy 把两档 A720 合并成 5 核 policy、
+        # 或厂商屏蔽了部分核心）：用模型各档平均上限比例 × 每个真实 policy 的最高频点自适应折算。
+        aa_ratio=$(soc_profile_ratio "$aa_soc" "$aa_mode")
+        case "$aa_ratio" in ''|*[!0-9]*|0) aa_ratio=0 ;; esac
+        if [ "$aa_ratio" -gt 0 ]; then
+            aa_ci=0
+            while IFS="$TAB" read -r af_fc af_p af_nr af_hw af_cpus; do
+                [ -n "$af_fc" ] || continue
+                case "$af_hw" in ''|*[!0-9]*) af_hw=0 ;; esac
+                [ "$af_hw" -gt 0 ] || { aa_ci=$((aa_ci + 1)); continue; }
+                aa_cap=$((af_hw * aa_ratio * aa_pct / 10000))
+                [ "$aa_cap" -le 0 ] && aa_cap=$af_hw
+                [ "$aa_cap" -gt "$af_hw" ] && aa_cap=$af_hw
+                aa_target=$(pick_opp "$af_p" "$aa_cap") || { aa_fail=$((aa_fail + 1)); aa_ci=$((aa_ci + 1)); continue; }
+                if apply_limit "$af_p" "$aa_target" "$aa_ci"; then
+                    aa_ok=$((aa_ok + 1))
+                else
+                    aa_fail=$((aa_fail + 1))
+                    cpu_log "自适应写上限失败：policy $af_p 目标 ${aa_cap}kHz，选中 ${aa_target}kHz"
+                fi
+                aa_ci=$((aa_ci + 1))
+            done < "$aa_plist"
+        fi
     fi
     rm -f "$aa_rows" 2>/dev/null
     if [ "$aa_ok" -le 0 ]; then
@@ -212,22 +294,23 @@ do_apply() { # mode [thermal_pct]
         aa_pmode=$(generic_pct "$aa_mode")
         aa_eff=$((aa_pmode * aa_pct / 100))
         aa_idx=0
-        for aa_policy in "$SYSFS"/devices/system/cpu/cpufreq/policy*; do
-            [ -d "$aa_policy" ] || continue
+        while IFS="$TAB" read -r ag_fc ag_p ag_nr ag_hw ag_cpus; do
+            [ -n "$ag_fc" ] || continue
             aa_ci=$aa_idx
             aa_idx=$((aa_idx + 1))
-            aa_hw=$(cat "$aa_policy/cpuinfo_max_freq" 2>/dev/null)
-            case "$aa_hw" in ''|*[!0-9]*) continue ;; esac
-            aa_cap=$((aa_hw * aa_eff / 100))
-            [ "$aa_cap" -le 0 ] && aa_cap=$aa_hw
-            aa_target=$(pick_opp "$aa_policy" "$aa_cap") || continue
-            if apply_limit "$aa_policy" "$aa_target" "$aa_ci"; then
+            case "$ag_hw" in ''|*[!0-9]*) continue ;; esac
+            aa_cap=$((ag_hw * aa_eff / 100))
+            [ "$aa_cap" -le 0 ] && aa_cap=$ag_hw
+            aa_target=$(pick_opp "$ag_p" "$aa_cap") || continue
+            if apply_limit "$ag_p" "$aa_target" "$aa_ci"; then
                 aa_ok=$((aa_ok + 1))
             else
                 aa_fail=$((aa_fail + 1))
             fi
-        done
+        done < "$aa_plist"
     fi
+    rm -f "$aa_plist" 2>/dev/null
+    LG_POLICY_LIST=
     if [ "$aa_ok" -gt 0 ]; then
         apply_uclamp "$aa_mode"
         printf '%s\n' "$aa_mode" > "$STATE/cur_mode.tmp" 2>/dev/null && mv -f "$STATE/cur_mode.tmp" "$STATE/cur_mode" 2>/dev/null

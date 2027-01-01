@@ -183,9 +183,11 @@
   }
 
   async function loadDiagData() {
-    var results = await Promise.all([run('diag'), run('logs', [80])]);
+    var results = await Promise.all([run('diag'), run('logs', [80]), run('status')]);
     S.diag = C.parseDiag(results[0].stdout);
     S.logs = C.parseLogs(results[1].stdout);
+    S.status = C.parseKv(results[2].stdout);
+    $('about-version').textContent = S.status.version || 'v-';
     S.loaded.diag = true;
   }
 
@@ -621,7 +623,9 @@
       });
       html += '</tbody>';
       table.innerHTML = html;
-      $('caps-note').textContent = '由 SoC 功耗模型在构建期折算成每簇上限；运行期选择不超过目标值的最高真实 OPP，温控开启时再乘档位百分比（性能/极速 90→80→70→55%，狂暴 95→88→78→60%，均衡/省电 85→70→55→40%）。';
+      var capsNote = '由 SoC 功耗模型在构建期折算成每簇上限；运行期选择不超过目标值的最高真实 OPP，温控开启时再乘档位百分比（性能/极速 90→80→70→55%，狂暴 95→88→78→60%，均衡/省电 85→70→55→40%）。';
+      if (st2.soc_strategy === 'adaptive') capsNote += ' 当前运行期为自适应模式：运行期簇布局与该平台配置不同，实际按策略表各档平均比例 × 各 cpufreq policy 的真实最高频点折算。';
+      $('caps-note').textContent = capsNote;
     } else {
       table.innerHTML = '';
       var genText = MODE_ORDER.map(function (m) { return meta(m).name + ' ' + (caps.gen[m] || 0) + '%'; }).join(' · ');
@@ -631,6 +635,30 @@
 
   // ---------- 渲染：诊断 ----------
   function renderDiag() {
+    var stSoc = S.status || {};
+    var socId = stSoc.soc || '__generic__';
+    var strat = stSoc.soc_strategy || 'generic';
+    var srcMap = { topology: '拓扑指纹', alias: '属性别名', generic: '通用兜底' };
+    var stratMap = { table: '策略表', adaptive: '自适应折算', generic: '通用百分比' };
+    var topo = String(stSoc.soc_topology || '');
+    var topoParts = [];
+    var tp = topo.split(':');
+    for (var ti = 0; ti + 1 < tp.length; ti += 2) {
+      if (/^\d+$/.test(tp[ti]) && /^\d+$/.test(tp[ti + 1])) {
+        topoParts.push(tp[ti] + '×' + (Number(tp[ti + 1]) / 1000).toFixed(2).replace(/\.?0+$/, '') + 'GHz');
+      }
+    }
+    $('soc-name').textContent = socId === '__generic__' ? '未匹配平台模型' : socId;
+    $('soc-pill').textContent = stratMap[strat] || '通用百分比';
+    $('soc-pill').className = 'pill' + (strat === 'generic' ? '' : ' leaf-pill');
+    var socDetail = '识别来源：' + (srcMap[stSoc.soc_source] || stSoc.soc_source || '—') +
+      ' · 策略表 ' + (stSoc.profile_rows || '0') + ' 行 · 运行期识别 ' + (stSoc.policy_count || '0') + ' 个 cpufreq policy';
+    if (topoParts.length) socDetail += '（' + topoParts.join(' + ') + '）';
+    socDetail += '。';
+    if (strat === 'table') socDetail += '簇布局与平台配置一致，按策略表逐簇选择真实 OPP 上限。';
+    else if (strat === 'adaptive') socDetail += '簇布局与配置不同（如 for Galaxy 合并簇 / 屏蔽核 / 频点变体），按模型各档平均比例 × 各 policy 真实最高频点自适应折算。';
+    else socDetail += '未匹配到功耗模型，使用通用百分比上限（55/75/90/95/100%）。';
+    $('soc-detail').textContent = socDetail;
     var icons = { ok: '✓', warn: '!', fail: '✕' };
     if (!S.diag.length) {
       $('diag-list').innerHTML = '<p class="empty">暂无体检结果，点击「重新检测」。</p>';
@@ -900,6 +928,14 @@
       }); }, '体检完成').then(function () { renderDiag(); });
     });
 
+    $('btn-soc-redetect').addEventListener('click', function () {
+      if (S.demo) { toast('只读预览', 'info'); return; }
+      act(function () { return run('redetect'); }, function (r) {
+        var p = String((r && r.stdout) || '').trim().split('\t');
+        return '已重新识别并应用：' + (p[2] || 'SoC') + ' · ' + (p[4] || '');
+      });
+    });
+
     $('btn-backup').addEventListener('click', function () {
       if (S.demo) { toast('只读预览', 'info'); return; }
       run('backup').then(function (r) {
@@ -943,7 +979,8 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.2.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20', daemon: 'running',
+      version: 'v1.3.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
+      soc_strategy: 'table', soc_topology: '2:2270000:3:3150000:2:2960000:1:3300000:', policy_count: '4', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
       screen_off_mode: 'powersave', heartbeat: '0', now: '0',
@@ -996,7 +1033,8 @@
     S.diag = [
       { level: 'ok', item: '调度引擎', detail: '守护进程运行中，心跳 1 秒前' },
       { level: 'ok', item: 'SoC 功耗模型', detail: 'sdm8g3（来源 topology，策略表 20 行）' },
-      { level: 'ok', item: 'CPUFreq 节点', detail: '4 个簇的上限节点存在且可写' },
+      { level: 'ok', item: 'CPUFreq 节点', detail: '自动识别 4 个 policy（2核@2270MHz、3核@3150MHz、2核@2960MHz、1核@3300MHz），上限节点全部可写' },
+      { level: 'ok', item: 'CPU 策略', detail: '策略表驱动（运行期簇布局与 sdm8g3 配置一致，按真实 OPP 选频）' },
       { level: 'ok', item: '温度热区', detail: '匹配到 3 个 CPU/SoC 热区（共 9 个热区）' },
       { level: 'ok', item: '电池节点', detail: '电量 / 状态节点可读，低电量守护可用' },
       { level: 'ok', item: '前台识别', detail: 'top-app cpuset 可读，3 秒级识别游戏与规则应用' },
@@ -1005,7 +1043,7 @@
       { level: 'ok', item: '备份目录', detail: '/sdcard/Download 可写' }
     ];
     S.logs = [
-      { time: '2027-01-01 14:30:02', level: 'info', tag: 'boot', msg: '初始化完成：SoC=sdm8g3（topology），策略表 20 行' },
+      { time: '2027-01-01 14:30:02', level: 'info', tag: 'boot', msg: '初始化完成：SoC=sdm8g3（topology），策略表 20 行，策略 table' },
       { time: '2027-01-01 14:30:05', level: 'info', tag: 'engine', msg: '引擎启动：应用 performance（自动调频(负载 0%)；前台 com.android.launcher3，温度 38℃，温控 L0）' },
       { time: '2027-01-01 14:32:18', level: 'info', tag: 'engine', msg: '模式切换 performance -> fast（自动调频(负载 82%)；前台 com.tencent.tmgp.sgame，负载 82%，温度 47℃，温控 L0）' },
       { time: '2027-01-01 14:32:20', level: 'info', tag: 'engine', msg: '启动爆发：com.tencent.tmgp.sgame 先用 狂暴 8 秒（基础 极速）' },
@@ -1016,8 +1054,9 @@
       { section: 'device', label: '品牌', value: 'DemoBrand' }, { section: 'device', label: '机型', value: 'DemoPhone' },
       { section: 'device', label: '系统', value: 'Android 16（SDK 36）' }, { section: 'device', label: '内核', value: '6.1.75-android15' },
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
-      { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.2.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '应用策略', value: 'table（策略表）' },
+      { section: 'device', label: '内存', value: '12288 MB' },
+      { section: 'module', label: '版本', value: 'v1.3.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }
