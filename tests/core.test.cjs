@@ -21,6 +21,15 @@ ok('screen_off balance', () => assert.strictEqual(C.command('screen_off', ['bala
 ok('auto on', () => assert.strictEqual(C.command('auto', ['on']), "sh '" + C.CONTROL + "' auto on"));
 ok('engine off', () => assert.strictEqual(C.command('engine', ['off']), "sh '" + C.CONTROL + "' engine off"));
 ok('set burst off', () => assert.strictEqual(C.command('set', ['burst', 'off']), "sh '" + C.CONTROL + "' set burst off"));
+ok('set threads on', () => assert.strictEqual(C.command('set', ['threads', 'on']), "sh '" + C.CONTROL + "' set threads on"));
+ok('set display_oc on', () => assert.strictEqual(C.command('set', ['display_oc', 'on']), "sh '" + C.CONTROL + "' set display_oc on"));
+ok('threads strategy prime', () => assert.strictEqual(C.command('threads', ['strategy', 'prime']), "sh '" + C.CONTROL + "' threads strategy prime"));
+ok('threads clear', () => assert.strictEqual(C.command('threads', ['clear']), "sh '" + C.CONTROL + "' threads clear"));
+ok('display hz 144', () => assert.strictEqual(C.command('display', ['hz', '144']), "sh '" + C.CONTROL + "' display hz 144"));
+ok('display hz auto', () => assert.strictEqual(C.command('display', ['hz', 'auto']), "sh '" + C.CONTROL + "' display hz auto"));
+ok('display sf off', () => assert.strictEqual(C.command('display', ['sf', 'off']), "sh '" + C.CONTROL + "' display sf off"));
+ok('display sf 2', () => assert.strictEqual(C.command('display', ['sf', '2']), "sh '" + C.CONTROL + "' display sf 2"));
+ok('display restore', () => assert.strictEqual(C.command('display', ['restore']), "sh '" + C.CONTROL + "' display restore"));
 ok('rule 写入', () => assert.strictEqual(C.command('rule', ['com.example.app', 'balance']),
   "sh '" + C.CONTROL + "' rule 'com.example.app' 'balance'"));
 ok('rule auto', () => assert.strictEqual(C.command('rule', ['com.example.app', 'auto']),
@@ -51,6 +60,17 @@ throws('拒绝越界 tune 值', () => C.command('tune', ['load_hi', '1000']));
 throws('拒绝非数字 tune', () => C.command('tune', ['load_hi', '8x']));
 throws('拒绝非法日志级别', () => C.command('logline', ['debug', 'ui', 'x']));
 throws('拒绝非法日志标签', () => C.command('logline', ['info', 'bad tag', 'x']));
+throws('拒绝非法线程策略', () => C.command('threads', ['strategy', 'turbo']));
+throws('拒绝非法线程命令', () => C.command('threads', ['bind', '1']));
+throws('拒绝越界刷新率 400', () => C.command('display', ['hz', '400']));
+throws('拒绝过低刷新率 23', () => C.command('display', ['hz', '23']));
+throws('拒绝非数字刷新率', () => C.command('display', ['hz', '120x']));
+throws('拒绝越界 SF 索引', () => C.command('display', ['sf', '32']));
+throws('拒绝非法 display pin', () => C.command('display', ['pin', 'maybe']));
+throws('拒绝非法 display 子命令', () => C.command('display', ['format']));
+ok('FLAGS 含线程与屏幕开关', () => {
+  ['threads', 'display_oc', 'display_pin'].forEach((k) => assert.ok(C.FLAGS.indexOf(k) !== -1));
+});
 
 // ---------- 解析器 ----------
 const snap = C.parseSnapshot([
@@ -164,7 +184,7 @@ ok('温控百分比表', () => {
 ok('control.sh 含全部所需子命令', () => {
   const sh = fs.readFileSync(path.join(__dirname, '..', 'module', 'script', 'control.sh'), 'utf8');
   ['status', 'snapshot', 'history', 'mode', 'screen_off', 'auto', 'set', 'engine', 'rule', 'rules',
-    'games', 'installed', 'addgame', 'delgame', 'caps', 'tunables', 'tune', 'diag', 'logs',
+    'games', 'installed', 'addgame', 'delgame', 'caps', 'tunables', 'tune', 'threads', 'display', 'diag', 'logs',
     'logline', 'clearlog', 'backup', 'import', 'device'].forEach(function (sub) {
     assert.ok(new RegExp('\\b' + sub + '\\)').test(sh), '缺少分发: ' + sub);
   });

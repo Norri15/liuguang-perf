@@ -185,6 +185,54 @@
           <div id="tuner-list"></div>
         </article>
 
+        <article class="card" id="threads-card">
+          <div class="card-head"><h3>线程调度</h3><span class="pill" id="threads-pill">未开启</span></div>
+          <p class="hint">给前台游戏 / 性能向应用的关键线程设置 CPU 亲和性：渲染线程与主逻辑线程优先落到高频簇，减少跨簇迁移。纯 shell + taskset，无原生二进制。</p>
+          <div class="switch-row">
+            <div><h3>开启线程调度</h3><p>只对游戏名单或规则为性能 / 极速 / 狂暴的前台应用生效；退出前台、熄屏或关闭开关时恢复原亲和性。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="threads" aria-label="线程调度开关"><span></span></button>
+          </div>
+          <div class="row">
+            <div class="row-main"><span class="row-title">绑定策略</span><span class="row-sub">智能：渲染→性能簇，主逻辑→高频簇 · 激进：全部→最高频簇</span></div>
+            <div class="seg" id="thread-strategy" role="tablist" aria-label="线程绑定策略">
+              <button type="button" role="tab" data-tstrategy="smart" aria-selected="true">智能</button>
+              <button type="button" role="tab" data-tstrategy="prime" aria-selected="false">激进</button>
+            </div>
+          </div>
+          <p class="hint" id="threads-status">读取中…</p>
+          <p class="hint">部分游戏的反作弊可能对线程绑核敏感，出现闪退或卡顿请关闭本功能；未检测到 taskset 的设备会自动停用。</p>
+        </article>
+
+        <article class="card" id="display-card">
+          <div class="card-head"><h3>屏幕超频</h3><span class="pill" id="display-pill">未开启</span></div>
+          <p class="hint">解锁并强制面板高刷：写入系统 peak_refresh_rate / min_refresh_rate，可选 SurfaceFlinger 1035 backdoor 配置索引。目标高于面板声明最高档时为「超频」，实际能否生效取决于内核与面板是否支持，不修改 dtbo。</p>
+          <div class="switch-row">
+            <div><h3>开启屏幕超频</h3><p>开启后立即写入设置，开机与亮屏时自动补写；关闭或暂停调度时还原系统原值。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="display_oc" aria-label="屏幕超频开关"><span></span></button>
+          </div>
+          <div class="switch-row">
+            <div><h3>锁定最低刷新率</h3><p>把 min_refresh_rate 钉到目标刷新率，避免静止时回落到低刷；关闭后下限恢复系统原值。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="display_pin" aria-label="锁定最低刷新率开关"><span></span></button>
+          </div>
+          <div class="row">
+            <div class="row-main"><span class="row-title">目标刷新率</span><span class="row-sub" id="display-modes-sub">面板档位读取中…</span></div>
+            <div class="select-wrap"><select id="display-hz" aria-label="目标刷新率"></select></div>
+          </div>
+          <div class="form-row">
+            <input id="display-hz-custom" type="number" inputmode="numeric" min="24" max="300" placeholder="自定义 Hz（如 90 或超频 144）" aria-label="自定义刷新率">
+            <button id="display-hz-apply" class="btn ghost" type="button">应用自定义 Hz</button>
+          </div>
+          <div class="row">
+            <div class="row-main"><span class="row-title">SF 配置索引</span><span class="row-sub">SurfaceFlinger 1035 backdoor，off 或 0–31，因机型而异</span></div>
+            <div class="form-row form-inline">
+              <input id="display-sf" type="text" inputmode="numeric" maxlength="3" placeholder="off" aria-label="SF 配置索引">
+              <button id="display-sf-apply" class="btn ghost small" type="button">应用</button>
+            </div>
+          </div>
+          <p class="hint" id="display-status">读取中…</p>
+          <div class="btn-row"><button id="display-restore" class="btn ghost" type="button">恢复系统原刷新率并关闭</button></div>
+        </article>
+
         <article class="card">
           <div class="card-head"><h3>CPU 策略表</h3><span class="pill" id="caps-soc">—</span></div>
           <p class="hint" id="caps-note"></p>

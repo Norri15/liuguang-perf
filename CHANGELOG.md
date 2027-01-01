@@ -1,5 +1,35 @@
 # 更新日志
 
+## v1.1.0（2027-01-01，versionCode 202701012）
+
+新增**线程调度**与**屏幕超频**两项扩展能力，均为纯 Android sh + toybox 实现，默认关闭，可在 WebUI「调校」页开关，并接入引擎、控制后端、诊断、备份导入与安装 / 卸载生命周期。
+
+### 线程调度（`script/threads.sh`）
+
+- 对前台游戏（内置 / 手动名单）或规则为 `performance` / `fast` / `crazy` 的应用，按线程名匹配关键线程：
+  - 渲染线程：`RenderThread*` / `UnityGfxDevice*` / `RHIThread*` / `GLThread*` / `GPUThread*` / `VulkanThread*`
+  - 主逻辑线程：`UnityMain*` / `GameThread*`
+- 两档策略：`smart`（智能，默认）渲染线程 → 性能簇（除最低频簇外的全部核心）、主逻辑线程 → 最高频簇；`prime`（激进）渲染线程 → 最高频簇、主逻辑线程 → 最高频簇最后一颗（单簇 / 同频平台仍用整簇）。
+- 通过 `pidof`（缺失时扫描 `/proc/*/cmdline`）+ `/proc/<pid>/task/*/comm` 扫描，`taskset -p` 写入掩码；首次改前记录原掩码，切换应用 / 熄屏 / 关闭开关 / 暂停调度 / 卸载时还原。
+- 同应用同策略 12 拍（约 36 秒）重扫一次捕获新建线程；已绑定组合不重复调用 taskset；无 `taskset` 只记一次警告并停用，失败如实计数。
+- 引擎每拍接入 `threads.sh tick`；`control.sh threads on|off|strategy smart|prime|clear|info`；WebUI 调校页新增线程调度卡片（开关、策略切换、当前绑定状态）；诊断新增「线程调度」项；备份 / 导入新增 `threads` / `threads_strategy`。
+- `uninstall.sh` / `service.sh` / `engine off` 都会调用 `threads.sh clear` 还原亲和性。
+
+### 屏幕超频（`script/display.sh`）
+
+- 面板刷新率档位检测：读取 `/sys/class/graphics/fb*/modes`、`/sys/class/display/modes`、`/sys/class/drm/card*/.../modes` 与 `dumpsys display` 的 `fps=` 字段，升序去重写入 `state/display_modes`，最高档写入 `state/display_stock_max`。
+- `settings` 写入 `peak_refresh_rate` / `min_refresh_rate`（回读校验，必要时按 ROM 习惯补写 `.0` 浮点），`display_hz=auto` 取面板最高档，自定义 24–300 Hz；可选 `display_sf=off|0..31` 调用 `service call SurfaceFlinger 1035 i32 <索引>`（dfps 同款 backdoor）。
+- 目标高于面板声明最高档时记为「超频」（`state/display_info` 的 `oc=1` 并在日志注明 +N Hz）；不修改 dtbo / 面板时序，实际是否生效取决于内核与面板，写入后回读 settings 校验、不伪造结果。
+- 首次接管前快照系统原值到 `state/display_orig.tsv`（含 `null`），`display_pin=off` 恢复原始下限，`display.sh restore` 完整还原；开机（`service.sh`）、亮屏边沿（`engine.sh` 调 `ensure`）、关闭开关 / 暂停调度 / 卸载时自动处理。
+- 控制后端：`control.sh display info|hz auto|24-300|sf off|0-31|pin on|off|detect|restore`、`set display_oc on|off`、`set display_pin on|off`；WebUI 调校页新增屏幕超频卡片（开关、锁定下限、目标档位下拉、自定义 Hz、SF 索引、状态行、恢复按钮）；诊断新增「屏幕超频」项；备份 / 导入新增 `display_oc` / `display_hz` / `display_pin` / `display_sf`。
+
+### 其他改动
+
+- 引擎状态新增 `last_screen`，用于亮屏边沿补写刷新率；`control.sh status` 新增线程与屏幕状态键。
+- 安装脚本校验新增脚本与插画文件、修复 `webroot/img/*` 权限；`uninstall.sh` 还原线程与刷新率；构建门禁 `tools/build.py` 必需文件加入 `threads.sh`、`display.sh` 与两张插画。
+- 测试：shell 回归 106 → **198 项**（新增第 6 节线程调度、第 7 节屏幕超频，含 taskset / settings / service / pidof 夹具），`core.js` 单测 52 → **70 项**；bash 与 dash 均通过，`shellcheck -S error` 无错。
+- WebUI：调校页新增两张卡片并重新截图（`docs/screenshots/tuning.png` 540×2300）。
+
 ## v1.0.1（2027-01-01，versionCode 202701011）
 
 WebUI 更换为**纳西妲主题**（净善宫绿金 × 极光玻璃），并加入 Q 版纳西妲吉祥物；调度内核与 CLI 行为不变。

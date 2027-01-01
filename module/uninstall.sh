@@ -40,5 +40,9 @@ mkdir -p /sdcard/Download 2>/dev/null
 [ -f "$RROOT/conf/perapp.conf" ] && cp -f "$RROOT/conf/perapp.conf" /sdcard/Download/liuguang_perf_perapp.conf.bak 2>/dev/null
 [ -f "$RROOT/conf/custom_games.conf" ] && cp -f "$RROOT/conf/custom_games.conf" /sdcard/Download/liuguang_perf_custom_games.conf.bak 2>/dev/null
 
+# 还原线程亲和性与系统原始刷新率设置（脚本仍在时优先用脚本，否则按快照尽力还原）
+[ -n "$MODDIR" ] && [ -f "$MODDIR/script/threads.sh" ] && sh "$MODDIR/script/threads.sh" clear >/dev/null 2>&1
+[ -n "$MODDIR" ] && [ -f "$MODDIR/script/display.sh" ] && sh "$MODDIR/script/display.sh" restore >/dev/null 2>&1
+
 rm -rf "$RROOT"
 exit 0

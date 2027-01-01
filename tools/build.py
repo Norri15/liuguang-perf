@@ -27,7 +27,9 @@ REQUIRED_MODULE = [
     "soc_profiles.tsv", "soc_index.tsv", "soc_alias.tsv", "game.list",
     "META-INF/com/google/android/update-binary", "META-INF/com/google/android/updater-script",
     "script/common.sh", "script/cpu_policy.sh", "script/engine.sh", "script/control.sh", "script/gpu.sh",
+    "script/threads.sh", "script/display.sh",
     "webroot/index.html", "webroot/style.css", "webroot/core.js", "webroot/app.js",
+    "webroot/img/nahida.png", "webroot/img/nahida-avatar.png",
 ]
 EXECUTABLE = {"customize.sh", "service.sh", "post-fs-data.sh", "uninstall.sh", "update-binary"}
 MODES = ("powersave", "balance", "performance", "fast", "crazy")

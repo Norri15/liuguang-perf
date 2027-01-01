@@ -25,6 +25,11 @@ if [ "$(cat "$RROOT/conf/enabled" 2>/dev/null)" = "off" ]; then
     exit 0
 fi
 
+# 屏幕超频：开机后按配置应用一次（未开启时脚本自身直接返回）
+if [ "$(cat "$RROOT/conf/display_oc" 2>/dev/null)" = "on" ]; then
+    sh "$MODDIR/script/display.sh" apply >/dev/null 2>&1 || :
+fi
+
 while [ -d "$MODDIR" ] && [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ]; do
     if [ "$(cat "$RROOT/conf/enabled" 2>/dev/null)" = "off" ]; then
         break
@@ -38,5 +43,7 @@ sh "$MODDIR/script/engine.sh" stop >/dev/null 2>&1
 # 模块被停用 / 删除时还原开机频率边界（用户主动暂停时 cmd_engine off 已经还原过）
 if [ ! -f "$RROOT/conf/enabled" ] || [ "$(cat "$RROOT/conf/enabled" 2>/dev/null)" != "off" ]; then
     sh "$MODDIR/script/cpu_policy.sh" restore >/dev/null 2>&1
+    sh "$MODDIR/script/threads.sh" clear >/dev/null 2>&1
+    sh "$MODDIR/script/display.sh" restore >/dev/null 2>&1
 fi
 exit 0

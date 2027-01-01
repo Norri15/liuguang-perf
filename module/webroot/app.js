@@ -29,7 +29,7 @@
   var MODE_ORDER = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
   var SCREEN_OFF_MODES = ['powersave', 'balance', 'performance'];
 
-  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门' };
+  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率' };
 
   var TUNERS = [
     { key: 'load_hi', label: '升极速阈值', desc: 'CPU 负载连续两拍 ≥ 该百分比时，自动调频升到「极速」。', min: 50, max: 95, step: 1, unit: '%' },
@@ -167,9 +167,10 @@
   }
 
   async function loadTuningData() {
-    var results = await Promise.all([run('tunables'), run('caps')]);
+    var results = await Promise.all([run('tunables'), run('caps'), run('status')]);
     S.tunables = C.parseTunables(results[0].stdout);
     S.caps = C.parseCaps(results[1].stdout);
+    S.status = C.parseKv(results[2].stdout);
     S.loaded.tuning = true;
   }
 
@@ -361,7 +362,10 @@
       auto: st.auto === 'on' ? 'on' : 'off',
       burst: st.burst === 'on' ? 'on' : 'off',
       battery_guard: st.battery_guard === 'on' ? 'on' : 'off',
-      thermal_guard: st.thermal_guard === 'on' ? 'on' : 'off'
+      thermal_guard: st.thermal_guard === 'on' ? 'on' : 'off',
+      threads: st.threads === 'on' ? 'on' : 'off',
+      display_oc: st.display_oc === 'on' ? 'on' : 'off',
+      display_pin: st.display_pin === 'on' ? 'on' : 'off'
     };
     var toggles = document.querySelectorAll('[data-toggle]');
     for (var j = 0; j < toggles.length; j++) {
@@ -498,6 +502,67 @@
 
     var soc = S.status.soc || '__generic__';
     $('caps-soc').textContent = soc === '__generic__' ? '通用百分比' : soc;
+
+    // ---- 线程调度 / 屏幕超频 ----
+    var st2 = S.status || {};
+    var tOn = st2.threads === 'on';
+    var tPrime = st2.threads_strategy === 'prime';
+    var tSup = st2.threads_supported !== '0';
+    $('threads-pill').textContent = tOn ? (tSup ? '已开启' : '已开启 · 缺少 taskset') : '未开启';
+    $('threads-pill').className = 'pill' + (tOn && tSup ? ' leaf-pill' : '');
+    var tbtns = document.querySelectorAll('#thread-strategy [data-tstrategy]');
+    for (var ti = 0; ti < tbtns.length; ti++) {
+      var tval = tbtns[ti].getAttribute('data-tstrategy');
+      tbtns[ti].setAttribute('aria-selected', tval === (tPrime ? 'prime' : 'smart') ? 'true' : 'false');
+    }
+    var tline;
+    if (!tSup) tline = '未检测到 taskset 命令，线程调度在当前设备不可用。';
+    else if (!tOn) tline = '当前未开启；开启后，前台游戏或性能向规则应用的关键线程会绑定到高频簇。';
+    else if (st2.threads_pkg && st2.threads_pkg !== '-' && Number(st2.threads_bound) > 0) {
+      tline = '当前绑定：' + fgName(st2.threads_pkg) + ' · ' + st2.threads_bound + ' 个关键线程（' + (tPrime ? '激进' : '智能') + '策略）';
+    } else {
+      tline = '已开启，等待前台游戏或性能向规则应用进入（' + (tPrime ? '激进' : '智能') + '策略）。';
+    }
+    $('threads-status').textContent = tline;
+
+    var dOn = st2.display_oc === 'on';
+    var dModes = String(st2.display_modes || '').split(' ').filter(function (x) { return /^\d+$/.test(x); });
+    var dStock = Number(st2.display_stock_max || 0);
+    var dHz = String(st2.display_hz || 'auto');
+    var dSel = $('display-hz');
+    var dOpts = '<option value="auto">自动 · 最高' + (dStock > 0 ? ' ' + dStock + ' Hz' : '（未知）') + '</option>';
+    var dSeen = {};
+    dModes.forEach(function (m) { if (!dSeen[m]) { dSeen[m] = 1; dOpts += '<option value="' + m + '">' + m + ' Hz</option>'; } });
+    if (dHz !== 'auto' && !dSeen[dHz]) dOpts += '<option value="' + esc(dHz) + '">自定义 ' + esc(dHz) + ' Hz</option>';
+    dSel.innerHTML = dOpts;
+    dSel.value = dHz === 'auto' ? 'auto' : dHz;
+    if (dHz !== 'auto' && !dSeen[dHz]) $('display-hz-custom').value = dHz; else $('display-hz-custom').value = '';
+    $('display-sf').value = st2.display_sf && st2.display_sf !== 'off' ? st2.display_sf : '';
+    $('display-modes-sub').textContent = dModes.length
+      ? ('面板档位 ' + dModes.join(' / ') + ' Hz' + (dStock > 0 ? '（最高 ' + dStock + ' Hz）' : ''))
+      : '未检测到面板档位，可手动填写 Hz';
+    var dOcNow = st2.display_oc_now === '1';
+    var dTarget = Number(st2.display_target || 0);
+    if (!dOn) {
+      $('display-pill').textContent = '未开启';
+      $('display-pill').className = 'pill';
+    } else if (dOcNow && dStock > 0) {
+      $('display-pill').textContent = '超频 +' + (dTarget - dStock) + ' Hz';
+      $('display-pill').className = 'pill leaf-pill';
+    } else {
+      $('display-pill').textContent = '已开启';
+      $('display-pill').className = 'pill leaf-pill';
+    }
+    var dParts = [];
+    if (dStock > 0) dParts.push('面板声明最高 ' + dStock + ' Hz');
+    if (st2.display_peak && st2.display_peak !== '0') dParts.push('当前 peak ' + st2.display_peak + ' Hz');
+    if (st2.display_min && st2.display_min !== '0') dParts.push('min ' + st2.display_min + ' Hz');
+    if (dOn) dParts.push('目标 ' + (dTarget || dHz) + ' Hz');
+    if (st2.display_sf && st2.display_sf !== 'off') {
+      dParts.push('SF 索引 ' + st2.display_sf + (st2.display_sf_state === 'ok' ? ' 已调用' : st2.display_sf_state === 'fail' ? ' 调用失败' : ''));
+    }
+    if (dOn && dOcNow) dParts.push('超频是否生效取决于内核 / 面板');
+    $('display-status').textContent = (dParts.length ? dParts.join(' · ') : '尚未检测面板刷新率') + '。';
     var table = $('caps-table');
     var caps = S.caps || { rows: [], gen: {} };
     if (caps.rows && caps.rows.length) {
@@ -722,6 +787,45 @@
       act(function () { return run('tune', [key, v]); }, '已保存：' + tuneDisplay(key, v));
     });
 
+    // 线程调度：策略切换
+    $('thread-strategy').addEventListener('click', function (ev) {
+      var btn = ev.target.closest ? ev.target.closest('[data-tstrategy]') : null;
+      if (!btn) return;
+      var v = btn.getAttribute('data-tstrategy');
+      if (v !== 'smart' && v !== 'prime') return;
+      if (S.demo) { toast('只读预览：未检测到 KernelSU 桥接，无法执行操作', 'err'); return; }
+      act(function () { return run('threads', ['strategy', v]); }, '线程策略已设为「' + (v === 'prime' ? '激进' : '智能') + '」');
+    });
+
+    // 屏幕超频：目标刷新率 / 自定义 Hz / SF 索引 / 恢复
+    $('display-hz').addEventListener('change', function (ev) {
+      var v = ev.target.value;
+      if (v !== 'auto' && !/^\d+$/.test(v)) return;
+      if (S.demo) { toast('只读预览：未检测到 KernelSU 桥接，无法执行操作', 'err'); return; }
+      act(function () { return run('display', ['hz', v]); }, v === 'auto' ? '目标刷新率已设为自动' : '目标刷新率已设为 ' + v + ' Hz');
+    });
+
+    $('display-hz-apply').addEventListener('click', function () {
+      var v = String($('display-hz-custom').value || '').trim();
+      if (!/^\d{2,3}$/.test(v) || Number(v) < 24 || Number(v) > 300) { toast('请输入 24–300 之间的整数 Hz', 'err'); return; }
+      if (S.demo) { toast('只读预览：未检测到 KernelSU 桥接，无法执行操作', 'err'); return; }
+      act(function () { return run('display', ['hz', String(Number(v))]); }, '目标刷新率已设为 ' + Number(v) + ' Hz');
+    });
+
+    $('display-sf-apply').addEventListener('click', function () {
+      var raw = String($('display-sf').value || '').trim().toLowerCase();
+      var v = (raw === '' || raw === 'off') ? 'off' : raw;
+      if (v !== 'off' && (!/^\d{1,2}$/.test(v) || Number(v) > 31)) { toast('SF 配置索引需为 off 或 0–31', 'err'); return; }
+      if (S.demo) { toast('只读预览：未检测到 KernelSU 桥接，无法执行操作', 'err'); return; }
+      act(function () { return run('display', ['sf', v]); }, v === 'off' ? '已关闭 SF backdoor' : 'SF 配置索引已设为 ' + v);
+    });
+
+    $('display-restore').addEventListener('click', function () {
+      confirmDialog('恢复系统原刷新率？', '会关闭「屏幕超频」，并把 peak_refresh_rate / min_refresh_rate 还原为首次接管前的系统原值。').then(function (ok) {
+        if (ok) act(function () { return run('display', ['restore']); }, '已恢复系统原刷新率并关闭屏幕超频');
+      });
+    });
+
     $('btn-restore').addEventListener('click', function () {
       confirmDialog('恢复开机频率？', '将停止调度引擎、把各簇上下限写回本次开机接管前的数值，并暂停「调度服务」。').then(function (ok) {
         if (ok) act(function () { return run('engine', ['off']); }, '已恢复开机频率并暂停调度');
@@ -778,10 +882,14 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.0.1', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20', daemon: 'running',
+      version: 'v1.1.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
-      screen_off_mode: 'powersave', heartbeat: '0', now: '0'
+      screen_off_mode: 'powersave', heartbeat: '0', now: '0',
+      threads: 'off', threads_strategy: 'smart', threads_bound: '0', threads_pkg: '-', threads_supported: '1',
+      display_oc: 'off', display_hz: 'auto', display_pin: 'on', display_sf: 'off',
+      display_modes: '60 90 120', display_stock_max: '120', display_target: '120', display_peak: '120', display_min: '60',
+      display_oc_now: '0', display_sf_state: 'off'
     };
     S.snap = {
       state: { mode: 'performance', want: 'performance', fg: 'com.tencent.tmgp.sgame', screen: 'awake', load: 46, temp: 43, batt: 76, charging: 0, level: 0, btemp: 35, daemon: 'running' },
@@ -847,7 +955,7 @@
       { section: 'device', label: '系统', value: 'Android 16（SDK 36）' }, { section: 'device', label: '内核', value: '6.1.75-android15' },
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.0.1' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.1.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }

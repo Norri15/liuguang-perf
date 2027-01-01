@@ -105,10 +105,11 @@ fg_tasks() { # pid...
 
 fresh() {
     rm -rf "$WORK"
-    mkdir -p "$WORK/bin" "$WORK/rt" "$WORK/sd/Download"
+    mkdir -p "$WORK/bin" "$WORK/rt" "$WORK/sd/Download" "$WORK/settings" "$WORK/taskset" "$WORK/pidof"
     FX="$WORK/fx"
     mkdir -p "$FX/sys/devices/system/cpu/cpufreq" "$FX/sys/class/thermal" \
         "$FX/sys/class/backlight/panel0-backlight" "$FX/sys/class/power_supply/battery" \
+        "$FX/sys/class/graphics/fb0" \
         "$FX/proc/sys/kernel/random" "$FX/dev/cpuset/top-app" "$FX/sys/fs/cgroup" \
         "$FX/proc/101" "$FX/proc/102" "$FX/proc/103" "$FX/proc/201"
 
@@ -137,6 +138,29 @@ fresh() {
     printf 'com.example.customgame\n' > "$FX/proc/201/cmdline"
     fg_tasks 101
 
+    # 线程夹具：pid 102（王者荣耀）含关键渲染/主逻辑线程与普通线程；pid 103（阅读器）为普通应用
+    for tid in 102 110 111 112 113; do mkdir -p "$FX/proc/102/task/$tid"; done
+    mkdir -p "$FX/proc/103/task/103"
+    printf 'sgame\n' > "$FX/proc/102/task/102/comm"
+    printf 'RenderThread\n' > "$FX/proc/102/task/110/comm"
+    printf 'UnityGfxDeviceW\n' > "$FX/proc/102/task/111/comm"
+    printf 'UnityMain\n' > "$FX/proc/102/task/112/comm"
+    printf 'Binder:102_1\n' > "$FX/proc/102/task/113/comm"
+    printf 'reader\n' > "$FX/proc/103/task/103/comm"
+    for tid in 110 111 112 113; do printf 'ff\n' > "$WORK/taskset/$tid"; done
+    printf '102\n' > "$WORK/pidof/com.tencent.tmgp.sgame"
+    printf '103\n' > "$WORK/pidof/com.example.reader"
+    printf '201\n' > "$WORK/pidof/com.example.customgame"
+
+    # 屏幕夹具：面板声明 60/90/120Hz，系统初始 peak/min 均为 60
+    printf 'U:1080x2400p-60\nU:1080x2400p-90\nU:1080x2400p-120\n' > "$FX/sys/class/graphics/fb0/modes"
+    printf '  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", supportedModes=[{id=1, width=1080, height=2400, fps=60.000004}, {id=2, width=1080, height=2400, fps=90.0}, {id=3, width=1080, height=2400, fps=120.0}]}\n' > "$FX/dumpsys_display.txt"
+    printf 'Display 0 HWC layers:\n  refresh-rate: 60.00 Hz\n' > "$FX/dumpsys_sf.txt"
+    printf '60\n' > "$WORK/settings/peak_refresh_rate"
+    printf '60\n' > "$WORK/settings/min_refresh_rate"
+    : > "$WORK/service.log"
+    : > "$WORK/taskset.log"
+
     cat > "$FX/props" <<'EOF'
 ro.product.brand=TestBrand
 ro.product.model=TestPhone
@@ -161,13 +185,59 @@ case "$1" in
     activity) cat "$LG_TEST_DUMPSYS" 2>/dev/null ;;
     battery) cat "$LG_TEST_DUMPSYS_BATTERY" 2>/dev/null ;;
     power) printf 'mWakefulness=Awake\n' ;;
+    display) cat "$LG_TEST_DUMPSYS_DISPLAY" 2>/dev/null ;;
+    SurfaceFlinger) cat "$LG_TEST_DUMPSYS_SF" 2>/dev/null ;;
 esac
 EOF
     cat > "$WORK/bin/pm" <<'EOF'
 #!/bin/sh
 cat "$LG_TEST_PACKAGES" 2>/dev/null
 EOF
-    chmod 0755 "$WORK/bin/getprop" "$WORK/bin/dumpsys" "$WORK/bin/pm" 2>/dev/null
+    cat > "$WORK/bin/settings" <<'EOF'
+#!/bin/sh
+# settings get system KEY | put system KEY VAL | delete system KEY
+[ -d "$LG_TEST_SETTINGS" ] || mkdir -p "$LG_TEST_SETTINGS" 2>/dev/null
+case "$1" in
+    get)
+        if [ -f "$LG_TEST_SETTINGS/$3" ]; then cat "$LG_TEST_SETTINGS/$3"; else printf 'null\n'; fi ;;
+    put)
+        printf '%s\n' "$4" > "$LG_TEST_SETTINGS/$3" ;;
+    delete)
+        rm -f "$LG_TEST_SETTINGS/$3" ;;
+    *) exit 1 ;;
+esac
+EOF
+    cat > "$WORK/bin/service" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$LG_TEST_SERVICE_LOG"
+exit 0
+EOF
+    cat > "$WORK/bin/taskset" <<'EOF'
+#!/bin/sh
+# taskset -p TID（查询）| taskset -p MASK TID（设置）
+[ "$1" = "-p" ] || exit 1
+if [ $# -eq 2 ]; then
+    if [ -f "$LG_TEST_TASKSET_DIR/$2" ]; then
+        printf "pid %s's current affinity mask: %s\n" "$2" "$(cat "$LG_TEST_TASKSET_DIR/$2")"
+        exit 0
+    fi
+    exit 1
+fi
+[ $# -eq 3 ] || exit 1
+printf '%s\t%s\n' "$3" "$2" >> "$LG_TEST_TASKSET_LOG"
+if [ -f "$LG_TEST_TASKSET_DIR/$3" ]; then
+    printf '%s\n' "$2" > "$LG_TEST_TASKSET_DIR/$3"
+    exit 0
+fi
+exit 1
+EOF
+    cat > "$WORK/bin/pidof" <<'EOF'
+#!/bin/sh
+[ -f "$LG_TEST_PIDOF/$1" ] && cat "$LG_TEST_PIDOF/$1"
+exit 0
+EOF
+    chmod 0755 "$WORK/bin/getprop" "$WORK/bin/dumpsys" "$WORK/bin/pm" "$WORK/bin/settings" \
+        "$WORK/bin/service" "$WORK/bin/taskset" "$WORK/bin/pidof" 2>/dev/null
 
     T=1000
     export LG_MODDIR="$MOD"
@@ -180,6 +250,13 @@ EOF
     export LG_TEST_DUMPSYS="$FX/dumpsys.txt"
     export LG_TEST_DUMPSYS_BATTERY="$FX/dumpsys_battery.txt"
     export LG_TEST_PACKAGES="$FX/packages.txt"
+    export LG_TEST_DUMPSYS_DISPLAY="$FX/dumpsys_display.txt"
+    export LG_TEST_DUMPSYS_SF="$FX/dumpsys_sf.txt"
+    export LG_TEST_SETTINGS="$WORK/settings"
+    export LG_TEST_SERVICE_LOG="$WORK/service.log"
+    export LG_TEST_TASKSET_DIR="$WORK/taskset"
+    export LG_TEST_TASKSET_LOG="$WORK/taskset.log"
+    export LG_TEST_PIDOF="$WORK/pidof"
     export PATH="$WORK/bin:$PATH"
 }
 
@@ -451,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.0.1"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.1.0"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -487,6 +564,185 @@ ck "GPU performance min 45%" "400000000" "$(cat "$FX/sys/class/kgsl/kgsl-3d0/dev
 sh "$MOD/script/gpu.sh" balance >/dev/null 2>&1
 ck "GPU balance 还原 max" "800000000" "$(cat "$FX/sys/class/kgsl/kgsl-3d0/devfreq/max_freq")"
 ck "GPU balance 还原 min" "300000000" "$(cat "$FX/sys/class/kgsl/kgsl-3d0/devfreq/min_freq")"
+
+# =====================================================================
+# 6. 线程调度（taskset 亲和性绑定 / 策略 / 恢复）
+# =====================================================================
+printf '== 6. 线程调度 ==\n'
+fresh_init
+st=$(ctrl status)
+ck_contains "threads 默认关闭" "$st" "threads${TAB}off"
+ck_contains "threads 策略默认 smart" "$st" "threads_strategy${TAB}smart"
+tinfo=$(sh "$MOD/script/threads.sh" info)
+ck_contains "线程拓扑 4 簇" "$tinfo" "clusters${TAB}4"
+ck_contains "智能渲染掩码 fc" "$tinfo" "render_smart${TAB}fc"
+ck_contains "智能主逻辑掩码 80" "$tinfo" "main_smart${TAB}80"
+ck_contains "激进渲染掩码 80" "$tinfo" "render_prime${TAB}80"
+ck_contains "激进主逻辑掩码 80" "$tinfo" "main_prime${TAB}80"
+ck_contains "diag 线程调度项" "$(ctrl diag)" "d${TAB}ok${TAB}线程调度"
+
+fg_tasks 102
+ctrl threads on >/dev/null 2>&1
+ck_ok $? "threads on"
+ck_contains "线程已开启状态" "$(ctrl status)" "threads${TAB}on"
+ck "RenderThread 绑到性能簇 fc" "fc" "$(cat "$WORK/taskset/110")"
+ck "UnityGfxDeviceW 绑到性能簇 fc" "fc" "$(cat "$WORK/taskset/111")"
+ck "UnityMain 绑到最高频簇 80" "80" "$(cat "$WORK/taskset/112")"
+ck "普通线程未改" "ff" "$(cat "$WORK/taskset/113")"
+ck_contains "状态显示绑定 3 个线程" "$(ctrl status)" "threads_bound${TAB}3"
+ck_contains "状态显示线程所属包" "$(ctrl status)" "threads_pkg${TAB}com.tencent.tmgp.sgame"
+ck_contains "日志记录线程绑定" "$(ctrl logs 40)" "线程绑定：com.tencent.tmgp.sgame"
+
+before=$(wc -l < "$WORK/taskset.log" | tr -dc '0-9')
+tick_quiet; tick_quiet
+after=$(wc -l < "$WORK/taskset.log" | tr -dc '0-9')
+ck "12 拍内不重复绑定" "$before" "$after"
+
+ctrl threads strategy prime >/dev/null 2>&1
+ck_ok $? "threads strategy prime"
+ck "激进：RenderThread 改绑 80" "80" "$(cat "$WORK/taskset/110")"
+ck "激进：UnityGfxDeviceW 改绑 80" "80" "$(cat "$WORK/taskset/111")"
+ck "激进：UnityMain 保持 80" "80" "$(cat "$WORK/taskset/112")"
+ck_contains "策略已保存" "$(ctrl status)" "threads_strategy${TAB}prime"
+
+fg_tasks 103
+tick_quiet
+ck "离开游戏后 RenderThread 恢复 ff" "ff" "$(cat "$WORK/taskset/110")"
+ck "离开游戏后 UnityGfxDeviceW 恢复 ff" "ff" "$(cat "$WORK/taskset/111")"
+ck "离开游戏后 UnityMain 恢复 ff" "ff" "$(cat "$WORK/taskset/112")"
+ck_contains "恢复后 bound=0" "$(ctrl status)" "threads_bound${TAB}0"
+
+fg_tasks 102
+tick_quiet
+ck "重新进入游戏后再次绑定" "80" "$(cat "$WORK/taskset/110")"
+printf '0\n' > "$FX/sys/class/backlight/panel0-backlight/brightness"
+tick_quiet; tick_quiet; tick_quiet
+ck "熄屏确认后恢复 RenderThread" "ff" "$(cat "$WORK/taskset/110")"
+ck "熄屏确认后恢复 UnityMain" "ff" "$(cat "$WORK/taskset/112")"
+printf '128\n' > "$FX/sys/class/backlight/panel0-backlight/brightness"
+tick_quiet
+ck "亮屏后重新绑定 RenderThread" "80" "$(cat "$WORK/taskset/110")"
+
+ctrl threads off >/dev/null 2>&1
+ck_ok $? "threads off"
+ck_contains "threads off 状态" "$(ctrl status)" "threads${TAB}off"
+ck "关闭后 RenderThread 恢复 ff" "ff" "$(cat "$WORK/taskset/110")"
+ctrl threads strategy turbo >/dev/null 2>&1
+ck_fail $? "拒绝非法线程策略"
+
+# =====================================================================
+# 7. 屏幕超频（刷新率检测 / 写入 / 回读 / backdoor / 恢复）
+# =====================================================================
+printf '== 7. 屏幕超频 ==\n'
+fresh_init
+st=$(ctrl status)
+ck_contains "display_oc 默认关闭" "$st" "display_oc${TAB}off"
+ck_contains "display_hz 默认 auto" "$st" "display_hz${TAB}auto"
+ck_contains "display_pin 默认 on" "$st" "display_pin${TAB}on"
+ck_contains "面板档位检测 60 90 120" "$st" "display_modes${TAB}60 90 120"
+ck_contains "面板最高 120" "$st" "display_stock_max${TAB}120"
+ck_contains "初始 peak 60" "$st" "display_peak${TAB}60"
+dinfo=$(ctrl display info)
+ck_contains "display info 档位" "$dinfo" "display_modes${TAB}60 90 120"
+ck_contains "diag 屏幕超频项" "$(ctrl diag)" "d${TAB}ok${TAB}屏幕超频"
+
+out=$(ctrl set display_oc on 2>&1)
+ck_contains "display_oc on ok" "$out" "ok${TAB}set${TAB}display_oc${TAB}on"
+ck "auto 目标写 peak=120" "120" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "pin 同时写 min=120" "120" "$(cat "$WORK/settings/min_refresh_rate")"
+ck_contains "status target=120" "$(ctrl status)" "display_target${TAB}120"
+ck_contains "status peak=120" "$(ctrl status)" "display_peak${TAB}120"
+ck_contains "日志记录刷新率" "$(ctrl logs 40)" "屏幕刷新率：目标 120Hz"
+
+ctrl display hz 144 >/dev/null 2>&1
+ck_ok $? "display hz 144"
+ck "超频后 peak=144" "144" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "超频后 min=144" "144" "$(cat "$WORK/settings/min_refresh_rate")"
+ck_contains "状态标记 oc=1" "$(ctrl status)" "display_oc_now${TAB}1"
+ck_contains "日志提示超频 +24" "$(ctrl logs 40)" "面板声明最高 120Hz，+24Hz"
+
+ctrl set display_pin off >/dev/null 2>&1
+ck_ok $? "display_pin off"
+ck "关闭 pin 后 min 还原 60" "60" "$(cat "$WORK/settings/min_refresh_rate")"
+ck "关闭 pin 后 peak 仍 144" "144" "$(cat "$WORK/settings/peak_refresh_rate")"
+ctrl set display_pin on >/dev/null 2>&1
+ck "重新 pin 后 min=144" "144" "$(cat "$WORK/settings/min_refresh_rate")"
+
+ctrl display sf 2 >/dev/null 2>&1
+ck_ok $? "display sf 2"
+ck_contains "SF backdoor 已调用" "$(cat "$WORK/service.log")" "call SurfaceFlinger 1035 i32 2"
+ck_contains "状态 SF ok" "$(ctrl status)" "display_sf_state${TAB}ok"
+ctrl display sf 99 >/dev/null 2>&1
+ck_fail $? "拒绝非法 SF 索引"
+ctrl display hz 400 >/dev/null 2>&1
+ck_fail $? "拒绝越界刷新率 400"
+ctrl display hz 23 >/dev/null 2>&1
+ck_fail $? "拒绝过低刷新率 23"
+ctrl display hz abc >/dev/null 2>&1
+ck_fail $? "拒绝非数字刷新率"
+
+# 系统把设置改回 60：模拟熄屏确认再亮屏，engine 亮屏边沿 ensure 补写
+printf '60\n' > "$WORK/settings/peak_refresh_rate"
+printf '60\n' > "$WORK/settings/min_refresh_rate"
+printf '0\n' > "$FX/sys/class/backlight/panel0-backlight/brightness"
+tick_quiet; tick_quiet; tick_quiet
+printf '128\n' > "$FX/sys/class/backlight/panel0-backlight/brightness"
+tick_quiet
+ck "亮屏边沿 ensure 补写 peak=144" "144" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "亮屏边沿 ensure 补写 min=144" "144" "$(cat "$WORK/settings/min_refresh_rate")"
+
+out=$(ctrl set display_oc off 2>&1)
+ck_contains "display_oc off ok" "$out" "ok${TAB}set${TAB}display_oc${TAB}off"
+ck "关闭后 peak 还原 60" "60" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "关闭后 min 还原 60" "60" "$(cat "$WORK/settings/min_refresh_rate")"
+ck_contains "关闭后状态 off" "$(ctrl status)" "display_oc${TAB}off"
+
+ctrl display hz 90 >/dev/null 2>&1
+ctrl set display_oc on >/dev/null 2>&1
+ck "开启后 peak=90" "90" "$(cat "$WORK/settings/peak_refresh_rate")"
+out=$(ctrl display restore 2>&1)
+ck_contains "display restore ok" "$out" "ok${TAB}display${TAB}restore"
+ck "restore 后 peak 60" "60" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "restore 后 min 60" "60" "$(cat "$WORK/settings/min_refresh_rate")"
+ck_contains "restore 后 display_oc=off" "$(ctrl status)" "display_oc${TAB}off"
+
+# 备份 / 导入包含线程与屏幕配置
+fresh_init
+ctrl set threads on >/dev/null 2>&1
+ctrl threads strategy prime >/dev/null 2>&1
+ctrl display hz 144 >/dev/null 2>&1
+ctrl set display_oc on >/dev/null 2>&1
+ctrl set display_pin off >/dev/null 2>&1
+ctrl backup >/dev/null 2>&1
+ck_ok $? "含新配置备份"
+bk=$(cat "$WORK/sd/Download/liuguang_perf_backup.conf" 2>/dev/null)
+ck_contains "备份含 threads=on" "$bk" "threads=on"
+ck_contains "备份含 threads_strategy=prime" "$bk" "threads_strategy=prime"
+ck_contains "备份含 display_hz=144" "$bk" "display_hz=144"
+ck_contains "备份含 display_oc=on" "$bk" "display_oc=on"
+ck_contains "备份含 display_pin=off" "$bk" "display_pin=off"
+ctrl threads off >/dev/null 2>&1
+ctrl threads strategy smart >/dev/null 2>&1
+ctrl display restore >/dev/null 2>&1
+ctrl display hz auto >/dev/null 2>&1
+ctrl set display_pin on >/dev/null 2>&1
+out=$(ctrl import 2>&1)
+ck_contains "导入新配置 ok" "$out" "ok${TAB}import"
+st=$(ctrl status)
+ck_contains "导入恢复 threads=on" "$st" "threads${TAB}on"
+ck_contains "导入恢复 strategy=prime" "$st" "threads_strategy${TAB}prime"
+ck_contains "导入恢复 display_hz=144" "$st" "display_hz${TAB}144"
+ck_contains "导入恢复 display_oc=on" "$st" "display_oc${TAB}on"
+ck_contains "导入恢复 display_pin=off" "$st" "display_pin${TAB}off"
+ck "导入后 peak=144" "144" "$(cat "$WORK/settings/peak_refresh_rate")"
+ck "导入后 pin off 使 min 还原 60" "60" "$(cat "$WORK/settings/min_refresh_rate")"
+# 非法新字段整体拒绝且不改现有配置
+ctrl threads strategy smart >/dev/null 2>&1
+cp "$WORK/sd/Download/liuguang_perf_backup.conf" "$WORK/good_backup.conf"
+sed 's/^threads_strategy=.*/threads_strategy=turbo/' "$WORK/good_backup.conf" > "$WORK/sd/Download/liuguang_perf_backup.conf"
+ctrl import >/dev/null 2>&1
+ck_fail $? "拒绝非法线程策略备份"
+ck_contains "非法备份不改线程策略" "$(ctrl status)" "threads_strategy${TAB}smart"
 
 # =====================================================================
 # 汇总

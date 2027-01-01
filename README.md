@@ -1,12 +1,12 @@
 # 流光 · 性能调度（Liuguang Perf）· 纳西妲主题
 
-面向 Magisk / KernelSU / APatch 的 Android 性能调度模块：把 SoC 功耗模型折算成每簇五档 CPU 上限表，由**单个决策引擎**按前台应用、负载、温度、电量与充电状态统一调度，并配一套纯本地的纳西妲主题 WebUI（净善宫绿金 × 极光玻璃，带 Q 版纳西妲吉祥物）。
+面向 Magisk / KernelSU / APatch 的 Android 性能调度模块：把 SoC 功耗模型折算成每簇五档 CPU 上限表，由**单个决策引擎**按前台应用、负载、温度、电量与充电状态统一调度，并附带**线程调度**（关键线程绑核）、**屏幕超频**（高刷解锁 / 自定义 Hz）与纯本地的纳西妲主题 WebUI（净善宫绿金 × 极光玻璃，带 Q 版纳西妲吉祥物）。
 
 > **快，但不过火。** 不关闭温控、不升压、不写死频点、不改 governor；写失败如实记录，不伪造成功。
 
-- 版本：`v1.0.1`（versionCode `202701011`）
+- 版本：`v1.1.0`（versionCode `202701012`）
 - 模块 ID：`liuguang_perf`
-- 刷入包：`dist/liuguang-perf-v1.0.1-202701011.zip`（约 **150 KB**，含两张 Q 版纳西妲插画；纯脚本、无原生二进制、不限制架构）
+- 刷入包：`dist/liuguang-perf-v1.1.0-202701012.zip`（约 **163 KB**，含两张 Q 版纳西妲插画；纯脚本、无原生二进制、不限制架构）
 - 要求：Magisk / KernelSU / APatch + Root；WebUI 需要支持 KernelSU WebUI 桥接的管理器（Magisk 本体可用 KsuWebUIStandalone 打开 `webroot/index.html`）
 
 | 总览（深色） | 应用 | 调校 |
@@ -39,11 +39,11 @@
 | **温控写入** | `thermal_guard` 直接把 `HW×百分比` 的 kHz 写进 `scaling_max_freq`（不一定是真实 OPP，靠内核取整） | 一律经 `pick_opp` 在 `scaling_available_frequencies` 中选不超过目标值的**最高真实 OPP**，且只降不升 |
 | **分应用规则** | 只对游戏名单里的包生效；给普通应用写进 `perapp_powermode.txt` 的规则实际不会触发；默认规则 `*` 不参与前台调度 | **任意前台应用**的规则都生效；去掉无效的 `*` 概念，优先级清晰：熄屏规则 > 分应用规则 > 游戏默认（极速）> 自动/手动 |
 | **配置存放** | `/sdcard/Android/yc/uperf`（普通存储目录）+ JSON 作为切档门禁 | 全部在 `/data/adb/liuguang_perf/conf`（root-only，0600），原子写入 + 规则 `.bak`，单一数据源；`/sdcard` 只用于导出 / 导入备份 |
-| **依赖与体积** | 自带 aarch64 busybox（约 2 MB）、脚本用到 awk、安装器强制 arm64 | **纯 Android sh + toybox**（不用 awk），不携带任何二进制，安装器不再限制 arm64；刷入包约 150 KB（含两张 Q 版纳西妲插画） |
+| **依赖与体积** | 自带 aarch64 busybox（约 2 MB）、脚本用到 awk、安装器强制 arm64；线程调度需另刷带 AppOptR 二进制的独立线程模块 | **纯 Android sh + toybox**（不用 awk），不携带任何二进制，安装器不再限制 arm64；刷入包约 163 KB（含两张 Q 版纳西妲插画）。线程调度用设备自带的 `taskset` 实现，屏幕超频用系统 `settings` / `service` 实现，均无原生依赖 |
 | **SoC 匹配** | 约 200 行属性名映射 + 拓扑复核；部分配置因字段缺失被跳过 | 110 个平台的**拓扑指纹**（簇核数 + 最高频）直接匹配 + 79 条属性别名提示；属性伪装也能选对表；111 份配置里 110 份可用（仅 `template` 按设计跳过），缺失的省电/均衡预算自动推导 |
 | **自动调频** | 亮屏默认性能档；负载 ≥70%×2 拍升极速；≥88℃ 模式封顶性能、≥95℃ 降均衡（再叠加温控闸门，等于双重降档）；阈值写死 | 三阈值（轻载回落 / 升性能 / 升极速）+ 6 个可调参数；温度只由温控闸门统一处理，不双重降档；轻载可回落「均衡」省电；提供「轻载持续拍数」防抖 |
 | **日志** | 多个分散日志文件 | 统一 `logs/control.log`（时间 / 级别 / 标签 / 内容，360 行环形），引擎、CPU、GPU、控制端、WebUI 写同一份，可在诊断页查看与清空 |
-| **测试** | 自研 shell / core 测试 | 106 项离线 shell 回归（bash、dash 均通过）+ 52 项 `core.js` node 单测 + 构建门禁；夹具伪造 `/sys`、`/proc`、`/dev` 与 `getprop/dumpsys/pm`，不需要真机或 root |
+| **测试** | 自研 shell / core 测试 | 198 项离线 shell 回归（bash、dash 均通过）+ 70 项 `core.js` node 单测 + 构建门禁；夹具伪造 `/sys`、`/proc`、`/dev` 与 `getprop/dumpsys/pm/settings/service/taskset/pidof`，不需要真机或 root |
 
 ## 3. 新增功能（参考模块没有或做得更完整）
 
@@ -56,6 +56,8 @@
 - **暂停调度（持久化）**：「调度服务」开关关闭后会停止引擎并把各簇上下限写回开机快照，配置落盘，重启后仍保持暂停；「恢复开机频率并暂停」一键完成。
 - **引擎看门狗**：`service.sh` 兼任监督者，`engine.sh loop` 意外退出 2 秒内自动拉起；模块被停用 / 卸载时退出循环并还原频率。
 - **配置备份 / 导入**：固定路径 `/sdcard/Download/liuguang_perf_backup.conf`，文本格式可读可改；导入逐项校验，非法备份整份拒绝且不改动现有配置。
+- **线程调度（`threads.sh`）**：对前台游戏 / 性能向规则应用的关键线程设置 CPU 亲和性（`taskset`）：渲染线程（`RenderThread*` / `UnityGfxDevice*` / `RHIThread*` / `GLThread*` / `GPUThread*` / `VulkanThread*`）与主逻辑线程（`UnityMain*` / `GameThread*`）按「智能 / 激进」两档绑定到性能簇或最高频簇；退出前台、熄屏、关闭开关或暂停调度时恢复原始亲和性。默认关闭，无 `taskset` 自动停用。
+- **屏幕超频（`display.sh`）**：从 sysfs（fb / display / drm modes）与 `dumpsys display` 收集面板档位；通过 `settings` 写 `peak_refresh_rate` / `min_refresh_rate` 解锁并锁定目标刷新率（自动取面板最高档或自定义 24–300 Hz），支持可选的 SurfaceFlinger 1035 backdoor 配置索引；目标高于面板声明最高档时标记「超频」，写入后回读校验、开机与亮屏边沿自动补写，关闭 / 暂停 / 卸载时还原首次接管前的系统原值。默认关闭。
 - **纳西妲主题 WebUI**：净善宫绿金配色、极光玻璃卡片、底部悬浮胶囊导航、Q 版纳西妲吉祥物与头像（favicon 同步）；总览页「纳西妲的小提示」随当前模式与运行状态变化（省电 / 均衡 / 性能 / 极速 / 狂暴 / 只读预览 / 已暂停）；深色「净善宫之夜」与浅色「白草净华」双主题；全部图片本地打包、无外部资源、CSP 限制脚本只允许本地文件；无 KernelSU 桥接时自动进入只读演示模式（示例数据），不会伪造写入成功。
 
 ## 4. 调度规则
@@ -85,11 +87,33 @@
 
 生效上限 = `min(策略表模式上限, cpuinfo_max_freq × 温控百分比)`，再选真实 OPP；狂暴档策略表上限记 0（运行期取 `cpuinfo_max_freq`）。
 
-**GPU 窗口**（`gpu.sh`）：高通 kgsl 在性能 / 极速 / 狂暴按真实 OPP 设置 `min_freq` / `max_freq` 窗口（如性能 45%–80%、极速 60%–90%、狂暴 80%–100%），省电 / 均衡还原开机原值；Mali / MTK devfreq 在性能以上抬高表内下限并收紧阈值，省电 / 均衡还原。**不改写 DDR 节点，不提供线程调度与刷新率接管**（见边界）。
+**GPU 窗口**（`gpu.sh`）：高通 kgsl 在性能 / 极速 / 狂暴按真实 OPP 设置 `min_freq` / `max_freq` 窗口（如性能 45%–80%、极速 60%–90%、狂暴 80%–100%），省电 / 均衡还原开机原值；Mali / MTK devfreq 在性能以上抬高表内下限并收紧阈值，省电 / 均衡还原。**不改写 DDR 节点**。
+
+### 线程调度（`threads.sh`，默认关闭）
+
+- **生效范围**：内置 `game.list` / 手动添加的游戏，或分应用规则为 `performance` / `fast` / `crazy` 的前台应用（显式规则优先于游戏名单；规则为省电 / 均衡时视为不参与）。
+- **线程角色**：渲染线程 = `RenderThread*`、`UnityGfxDevice*`、`RHIThread*`、`GLThread*`、`GPUThread*`、`VulkanThread*`；主逻辑线程 = `UnityMain*`、`GameThread*`；其余线程不碰。
+- **策略**（`threads strategy smart|prime`）：
+  - `smart`（智能，默认）：渲染线程 → 性能簇（除最低频簇外的全部核心）；主逻辑线程 → 最高频簇。
+  - `prime`（激进）：渲染线程 → 最高频簇；主逻辑线程 → 最高频簇最后一颗（单簇 / 同频平台仍用整簇，不会把主线程钉死在单核）。
+- **实现**：引擎每拍在 `$ETSCR=awake` 时调用 `threads.sh tick <screen> <fg> <now> <asleep_cnt>`；用 `pidof` 找进程（缺失时扫描 `/proc/*/cmdline`），读取 `/proc/<pid>/task/*/comm` 匹配角色，用 `taskset -p <mask> <tid>` 写入；首次修改前记录原始掩码，切换应用 / 熄屏 / 关闭 / 暂停时 `taskset -p <orig> <tid>` 还原；同应用同策略每 12 拍重扫一次捕获新建线程，已绑定的线程不重复写入。状态在 `state/thread_*`，`threads.sh info` 可查看掩码。
+- 未检测到 `taskset` 时只记录一次日志并停用；绑核失败计数写入日志，不伪造成功。
+
+### 屏幕超频（`display.sh`，默认关闭）
+
+- **检测**：解析 `/sys/class/graphics/fb*/modes`（如 `U:1080x2400p-90`）、`/sys/class/display/modes`、`/sys/class/drm/card*/.../modes` 与 `dumpsys display` 的 `fps=` 字段，去重后写入 `state/display_modes`，最高档写入 `state/display_stock_max`。
+- **应用**：`display.sh apply` 在 `display_oc=on` 时取目标（`display_hz=auto` → 面板最高档；或自定义 24–300 Hz）：
+  1. 首次接管前把 `settings get system peak_refresh_rate` / `min_refresh_rate` 快照到 `state/display_orig.tsv`（原值 `null` 也记录）；
+  2. 写 `peak_refresh_rate=<目标>`，回读不符时按部分 ROM 的浮点写法补写 `<目标>.0` 再回读，仍不符则记失败；
+  3. `display_pin=on` 时同时写 `min_refresh_rate=<目标>`；关闭 pin 时恢复首次接管前的下限原值；
+  4. `display_sf=off|0..31` 时调用 `service call SurfaceFlinger 1035 i32 <索引>`（dfps 同款 backdoor，失败只记日志）；
+  5. 重写 `state/display_info`（`stock / target / peak / min / sf / oc / state / ts`），目标高于面板最高档时 `oc=1` 并写日志「屏幕超频：…（面板声明最高 X Hz，+N Hz）」。
+- **时机**：`control.sh init` 检测档位；`service.sh` 开机后按配置应用一次；`engine.sh` 在熄屏→亮屏边沿执行 `display.sh ensure`（只在回读不等于目标时重写）；关闭开关、暂停调度、卸载或导入为关闭时执行 `display.sh restore` 写回快照。
+- **边界**：只写系统设置与可选的 SF backdoor，不修改 dtbo / 面板时序；目标超过面板实际能力时设置写入成功但屏幕不一定真能跑到，以系统实际刷新率为准，本模块不伪造「已超频到 N Hz」的结论。
 
 ## 5. 安装与使用
 
-1. 在管理器里刷入 `dist/liuguang-perf-v1.0.1-202701011.zip`；重启。
+1. 在管理器里刷入 `dist/liuguang-perf-v1.1.0-202701012.zip`；重启。
 2. KernelSU / APatch：模块页 → 流光 · 性能调度 → 打开 WebUI；Magisk：用 KsuWebUIStandalone 等工具打开 `/data/adb/modules/liuguang_perf/webroot/index.html`。
 3. 首次进入建议先看「诊断」页：确认 SoC 匹配（否则是通用百分比兜底）、节点可写、引擎心跳正常。
 4. 升级会保留 `conf/` 下所有用户配置；卸载脚本会停引擎、还原开机频率，并把分应用规则与自定义游戏名单备份到 `/sdcard/Download/liuguang_perf_*.bak`。
@@ -113,6 +137,17 @@ sh $S engine on
 sh $S diag
 sh $S logs 50
 sh $S backup && sh $S import
+# 线程调度
+sh $S threads on                  # 开启（默认关闭，需手动开启）
+sh $S threads strategy prime      # smart（智能）/ prime（激进）
+sh $S threads info
+# 屏幕超频
+sh $S display info                # 面板档位 / 当前 peak / min / 目标
+sh $S display hz 144              # 目标 144Hz（auto 或 24–300）
+sh $S set display_oc on           # 开启并立即写入
+sh $S display sf 2                # 可选 SF backdoor 索引（off 或 0–31）
+sh $S set display_pin off         # 取消下限锁定
+sh $S display restore             # 恢复系统原刷新率并关闭
 ```
 
 `cpu_policy.sh` 可单独调用：`apply <mode> [pct]`、`restore`、`status`、`snapshot`。  
@@ -133,15 +168,17 @@ liuguang-perf/
 │   │   ├── cpu_policy.sh      表驱动 CPU 策略层（OPP 选择 / PPM 兜底 / 开机快照）
 │   │   ├── engine.sh          单进程决策引擎（采样 / 自动 / 温控 / 爆发 / 电量）
 │   │   ├── control.sh         WebUI 后端与 CLI
-│   │   └── gpu.sh             GPU 分模式窗口
+│   │   ├── gpu.sh             GPU 分模式窗口
+│   │   ├── threads.sh         线程调度（关键线程 taskset 亲和性 / 快照恢复）
+│   │   └── display.sh         屏幕超频（档位检测 / 刷新率写入 / SF backdoor / 还原）
 │   ├── webroot/               index.html / style.css / core.js / app.js
 │   │   └── img/               nahida.png（Q 版全身立绘）/ nahida-avatar.png（头像 & favicon）
 │   └── META-INF/com/google/android/update-binary
 ├── data/soc/*.json            111 份 SoC 功耗模型源数据（Apache-2.0）
 ├── tools/gen_profiles.py      生成策略表与拓扑索引（含单调性、上限自检）
 ├── tools/build.py             构建 + 门禁校验 + 打包模块包 / 源码包
-├── tests/shell/run-tests.sh   106 项离线行为回归（bash / dash / busybox sh）
-├── tests/core.test.cjs        52 项 WebUI 协议与解析单测
+├── tests/shell/run-tests.sh   198 项离线行为回归（bash / dash / busybox sh）
+├── tests/core.test.cjs        70 项 WebUI 协议与解析单测
 ├── docs/screenshots/          WebUI 截图（深色 / 浅色 / 五个页面）
 ├── CHANGELOG.md / NOTICE / LICENSE
 └── dist/                      构建产物（本地生成）
@@ -151,9 +188,9 @@ liuguang-perf/
 
 ```sh
 python tools/gen_profiles.py      # 由 data/soc 重新生成 soc_profiles.tsv / soc_index.tsv
-python tools/build.py             # 生成 + 校验 + 打包 dist/liuguang-perf-v1.0.1-202701011.zip 与源码包
-node tests/core.test.cjs          # 52 项 core.js 单测
-bash tests/shell/run-tests.sh     # 106 项 shell 回归（dash / busybox sh 同样可跑）
+python tools/build.py             # 生成 + 校验 + 打包 dist/liuguang-perf-v1.1.0-202701012.zip 与源码包
+node tests/core.test.cjs          # 70 项 core.js 单测
+bash tests/shell/run-tests.sh     # 198 项 shell 回归（dash / busybox sh 同样可跑）
 ```
 
 `tests/shell/run-tests.sh` 用 `LG_MODDIR / LG_RUNTIME / LG_SYSFS / LG_PROC / LG_DEV / LG_SDCARD / LG_NOW` 把模块重定向到临时夹具，覆盖：
@@ -162,7 +199,9 @@ bash tests/shell/run-tests.sh     # 106 项 shell 回归（dash / busybox sh 同
 - 五档上限、温控系数、真实 OPP 选择、min 钳制、restore、通用百分比；
 - 自动调频升档 / 轻载回落、熄屏 3 拍确认、游戏默认 + 启动爆发及到期回落、规则覆盖、普通应用规则、低电量守护与充电豁免、显式规则优先、温控分级 / 回差 / 关闭恢复、手动锁定、暂停还原与拒绝切档；
 - `control.sh` 名单增删、规则读写、参数范围与交叉校验、caps / snapshot / history / logs / diag / device 输出、备份导入往返与非法备份拒绝、熄屏规则；
-- kgsl GPU 窗口与还原。
+- kgsl GPU 窗口与还原；
+- 线程调度：拓扑掩码（智能 `fc/80`、激进 `80/80`）、关键线程绑定与普通线程不碰、同应用 12 拍内不重复写、策略切换重绑、离开游戏 / 熄屏 / 关闭开关恢复原亲和性、非法策略拒绝、diag 项；
+- 屏幕超频：面板档位解析（`dumpsys display` 的 `fps=` 多值 + fb modes）、默认状态、`auto` 写 peak/min、自定义 144 Hz 标记超频、关闭 pin 还原下限、SF backdoor 调用与状态、非法值拒绝、熄屏→亮屏边沿 `ensure` 补写、关闭 / restore 还原首次接管前原值、含新配置的备份导入与非法备份整体拒绝。
 
 > **诚实说明**：当前没有连接真机 / root 设备，以上全部是离线夹具回归（bash、dash 与 Windows busybox sh 均通过）与无头浏览器渲染检查；没有在真实手机上刷入实测。首次在真机使用请先打开「诊断」页确认 SoC 匹配、节点可写与引擎心跳；若 SoC 未匹配会显示为通用百分比上限，不影响功能但精度不如专有功耗模型。
 
@@ -170,8 +209,8 @@ bash tests/shell/run-tests.sh     # 106 项 shell 回归（dash / busybox sh 同
 
 | 路径 | 说明 |
 | --- | --- |
-| `/data/adb/liuguang_perf/conf/` | `enabled` `auto` `burst` `battery_guard` `thermal_guard` `manual_mode` `screen_off_mode` `tunables.conf` `perapp.conf` `custom_games.conf` `soc` `soc_source` |
-| `/data/adb/liuguang_perf/state/` | `boot_caps.tsv`（本次开机原始上下限）、`boot_id`、`counters`、`live`、`cur_mode`、`applied_pct`、`heartbeat`、`want_mode`、`thermal_level`、`fg_pkg`、`cpu_times`、`ppm_clusters`、`gpu_orig/` |
+| `/data/adb/liuguang_perf/conf/` | `enabled` `auto` `burst` `battery_guard` `thermal_guard` `manual_mode` `screen_off_mode` `tunables.conf` `perapp.conf` `custom_games.conf` `soc` `soc_source` `threads` `threads_strategy` `display_oc` `display_hz` `display_pin` `display_sf` |
+| `/data/adb/liuguang_perf/state/` | `boot_caps.tsv`（本次开机原始上下限）、`boot_id`、`counters`、`live`、`cur_mode`、`applied_pct`、`heartbeat`、`want_mode`、`thermal_level`、`fg_pkg`、`cpu_times`、`ppm_clusters`、`gpu_orig/`、`thread_last` / `thread_applied.tsv` / `thread_orig.tsv` / `thread_info`（线程调度）、`display_modes` / `display_stock_max` / `display_orig.tsv` / `display_info`（屏幕超频） |
 | `/data/adb/liuguang_perf/logs/control.log` | 统一运行日志（360 行环形） |
 | `/data/adb/liuguang_perf/history.tsv` | 最近 200 拍负载 / 温度 / 电量 / 模式（配合 `snapshot` 供总览曲线） |
 | `/data/adb/liuguang_perf/run/` | 锁目录与 `engine.pid` |
@@ -185,7 +224,9 @@ bash tests/shell/run-tests.sh     # 106 项 shell 回归（dash / busybox sh 同
 - 不关闭内核温控、不修改 governor、不升压、不写死频点；模式上限只是上限，低负载仍由 schedutil / 厂商 DVFS 下调。
 - 没有对应 SoC 功耗模型时退化为通用百分比（省电 55% / 均衡 75% / 性能 90% / 极速 95% / 狂暴 100%）。
 - 厂商私有温控 / PPM 可能覆盖写入；不同机型 GPU 节点能力不同，GPU 设置失败只记日志。
-- 不提供线程调度（参考模块的 AppOptR 独立线程模块）、DDR / 总线上限与屏幕刷新率接管；不与其它会写 CPU 上限的模块同时使用。
+- 线程调度只调整关键线程的 CPU 亲和性（`taskset`），不修改 nice / 调度类 / cgroup，也不包含 AppOptR 那样的原生 eBPF 线程引擎；部分反作弊游戏可能对绑核敏感，默认关闭，出现闪退或卡顿请关闭。
+- 屏幕超频通过系统 `settings`（`peak_refresh_rate` / `min_refresh_rate`）与可选的 SurfaceFlinger 1035 backdoor 实现，不修改 dtbo / 面板时序；目标超过面板实际支持档位时能否生效取决于内核与面板，模块只保证设置写入并回读校验、不保证硬件真能跑到该刷新率。
+- 不提供 DDR / 总线上限；不与其它会写 CPU 上限、线程亲和性或刷新率设置的模块同时使用。
 - 自动调频阈值是通用取值，可在「调校」页按机型微调；极端场景请手动锁定模式。
 
 ## 10. 许可与致谢
@@ -193,7 +234,7 @@ bash tests/shell/run-tests.sh     # 106 项 shell 回归（dash / busybox sh 同
 - 本项目代码与文档：Apache-2.0，见 `LICENSE`。
 - SoC 功耗模型数据：Uperf-Game-Turbo（Apache-2.0，https://github.com/yinwanxi/Uperf-Game-Turbo），经 `nanhe_ovo-module` 仓库整理。
 - 内置游戏名单基础数据：Uperf-Game-Turbo performance 档 + `nanhe_ovo-module` 核对整理（Apache-2.0）。
-- 学习参考：`nanhe_ovo-module`（Apache-2.0，https://github.com/nanhe-ovo/nanhe_ovo-module）。
+- 学习参考：`nanhe_ovo-module`（Apache-2.0，https://github.com/nanhe-ovo/nanhe_ovo-module）。线程调度的角色划分（渲染 / 主逻辑线程）与语义核思路参考了其独立线程模块所封装的 AppOptR（SutoLiu，GPL-3.0）的规则语义；本项目为纯 shell 独立实现，未包含 AppOptR 的代码或二进制。
 - WebUI 主题插画：`webroot/img/nahida.png` 与 `nahida-avatar.png` 为 AI 生成的 Q 版纳西妲同人风格素材（豆包图像生成），仅作非商业主题装饰；纳西妲（Nahida）为米哈游《原神》角色，角色相关权利归米哈游所有。
 - 详见 `NOTICE`。
 

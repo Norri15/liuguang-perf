@@ -390,6 +390,12 @@ html[data-theme="light"] .btn.danger { color: #9f1239; }
 .form-row input:focus { border-color: var(--accent); }
 .form-row input::placeholder { color: var(--muted); }
 .form-row .btn { flex: 0 0 auto; }
+.form-row.form-inline { margin-top: 0; flex: 0 0 auto; flex-wrap: nowrap; }
+.form-row.form-inline input { flex: 0 0 56px; width: 56px; text-align: center; padding: 8px 6px; }
+#threads-card .row, #display-card .row { padding: 12px 0 4px; border-bottom: none; }
+#threads-card .switch-row:last-of-type, #display-card .switch-row:last-of-type { border-bottom: 1px solid var(--line); }
+#display-card .row .select-wrap { flex: 0 0 152px; width: 152px; }
+#display-hz-custom { max-width: 100%; }
 
 .seg { display: inline-flex; background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 3px; gap: 2px; }
 .seg button { border: none; background: none; color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 600; padding: 5px 12px; border-radius: 9px; cursor: pointer; }
@@ -546,6 +552,8 @@ html[data-theme="light"] .toast { background: rgba(18, 40, 32, 0.95); }
   .nahida-tip { padding: 8px 12px 8px 8px; gap: 8px; }
   .nahida-figure { width: 70px; height: 86px; }
   #nahida-line { font-size: 11.5px; }
+  #display-card .row .select-wrap { flex-basis: 128px; width: 128px; }
+  .form-row.form-inline input { flex-basis: 48px; width: 48px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

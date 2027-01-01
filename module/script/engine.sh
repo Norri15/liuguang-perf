@@ -16,6 +16,8 @@
 
 CPU_POLICY=$LG_MODDIR/script/cpu_policy.sh
 GPU_SCRIPT=$LG_MODDIR/script/gpu.sh
+THREADS_SCRIPT=$LG_MODDIR/script/threads.sh
+DISPLAY_SCRIPT=$LG_MODDIR/script/display.sh
 GAME_LIST=$LG_MODDIR/game.list
 CUSTOM_GAMES=$CONF/custom_games.conf
 PERAPP=$CONF/perapp.conf
@@ -224,7 +226,7 @@ sample_battery() {
 # ---------- 计数器状态 ----------
 cnt_load() {
     ASLEEP_CNT=0 HI_CNT=0 MID_CNT=0 LOW_CNT=0 COOL=0 LEVEL=0 HOLD=0 APPLY_FAIL=0
-    LAST_FG= LAST_SRC= BURST_PKG= BURST_UNTIL=0 BURST_MODE= RESUMED_PKG= LAST_DUMP=0 LAST_TICK=0
+    LAST_FG= LAST_SRC= BURST_PKG= BURST_UNTIL=0 BURST_MODE= RESUMED_PKG= LAST_DUMP=0 LAST_TICK=0 LAST_SCREEN=
     [ -f "$CNT" ] || return 0
     while IFS='=' read -r cl_k cl_v; do
         case "$cl_k" in
@@ -244,6 +246,7 @@ cnt_load() {
             resumed) RESUMED_PKG=$cl_v ;;
             last_dump) LAST_DUMP=$cl_v ;;
             last_tick) LAST_TICK=$cl_v ;;
+            last_screen) LAST_SCREEN=$cl_v ;;
         esac
     done < "$CNT"
     for cl_n in ASLEEP_CNT HI_CNT MID_CNT LOW_CNT COOL LEVEL HOLD APPLY_FAIL BURST_UNTIL LAST_DUMP LAST_TICK; do
@@ -270,6 +273,7 @@ cnt_save() {
         printf 'resumed=%s\n' "$RESUMED_PKG"
         printf 'last_dump=%s\n' "$LAST_DUMP"
         printf 'last_tick=%s\n' "$LAST_TICK"
+        printf 'last_screen=%s\n' "$LAST_SCREEN"
     } > "$CNT.tmp" 2>/dev/null && mv -f "$CNT.tmp" "$CNT" 2>/dev/null
     return 0
 }
@@ -512,6 +516,16 @@ do_tick() {
             fi
         fi
     fi
+
+    # ---- 扩展：线程调度（前台关键线程绑核）与屏幕刷新率（亮屏边沿补写）----
+    if [ "$ASLEEP_CNT" -ge 3 ]; then ETSCR=asleep; else ETSCR=awake; fi
+    if flag_on threads && [ -f "$THREADS_SCRIPT" ]; then
+        sh "$THREADS_SCRIPT" tick "$ETSCR" "${FG:-none}" "$NOW" "$ASLEEP_CNT" >/dev/null 2>&1
+    fi
+    if [ "$ETSCR" = awake ] && [ "$LAST_SCREEN" != awake ] && flag_on display_oc && [ -f "$DISPLAY_SCRIPT" ]; then
+        sh "$DISPLAY_SCRIPT" ensure >/dev/null 2>&1
+    fi
+    LAST_SCREEN=$ETSCR
 
     LAST_FG=$FG
     LAST_SRC=$SRC

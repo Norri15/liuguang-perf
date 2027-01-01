@@ -17,6 +17,7 @@ note() { ui_print "- $1"; }
 ui_print "* 流光 · 性能调度 ${VERSION}"
 ui_print "* 表驱动 CPU 策略：拓扑指纹识别 SoC，五档独立上限"
 ui_print "* 单进程决策引擎：自动调频 / 温控闸门 / 低电量守护 / 启动爆发 / 全应用规则"
+ui_print "* 扩展能力：线程调度（关键线程绑核）· 屏幕超频（高刷解锁 / 自定义 Hz）"
 ui_print ""
 if [ "$(id -u 2>/dev/null)" != "0" ]; then
     ui_print "! 当前不是 root 环境，模块初始化可能不完整（请在管理器中刷入）"
@@ -38,7 +39,7 @@ fix_perms() {
         chmod 0755 "$f" 2>/dev/null
     done
     [ -f "$MODPATH/module.prop" ] && chmod 0644 "$MODPATH/module.prop" 2>/dev/null
-    for f in "$MODPATH"/webroot/* "$MODPATH"/*.tsv "$MODPATH"/game.list; do
+    for f in "$MODPATH"/webroot/* "$MODPATH"/webroot/img/* "$MODPATH"/*.tsv "$MODPATH"/game.list; do
         [ -f "$f" ] && chmod 0644 "$f" 2>/dev/null
     done
     return 0
@@ -48,12 +49,16 @@ fix_perms
 # ---- 完整性校验 ----
 for req in module.prop service.sh soc_profiles.tsv soc_index.tsv soc_alias.tsv game.list \
            script/common.sh script/cpu_policy.sh script/engine.sh script/control.sh script/gpu.sh \
-           webroot/index.html webroot/style.css webroot/core.js webroot/app.js; do
+           script/threads.sh script/display.sh \
+           webroot/index.html webroot/style.css webroot/core.js webroot/app.js \
+           webroot/img/nahida.png webroot/img/nahida-avatar.png; do
     [ -s "$MODPATH/$req" ] || abort "! 安装包不完整：缺少 ${req}，请重新下载完整 zip"
 done
 sh -n "$MODPATH/script/control.sh" 2>/dev/null || abort "! script/control.sh 语法检查失败"
 sh -n "$MODPATH/script/engine.sh" 2>/dev/null || abort "! script/engine.sh 语法检查失败"
 sh -n "$MODPATH/script/cpu_policy.sh" 2>/dev/null || abort "! script/cpu_policy.sh 语法检查失败"
+sh -n "$MODPATH/script/threads.sh" 2>/dev/null || abort "! script/threads.sh 语法检查失败"
+sh -n "$MODPATH/script/display.sh" 2>/dev/null || abort "! script/display.sh 语法检查失败"
 
 # ---- 其它调度模块提示（只提示，不删除、不修改）----
 for other in /data/adb/modules/uperf /data/adb/modules/nanhe_ovo /data/adb/modules/nanhe_ovo_thread; do

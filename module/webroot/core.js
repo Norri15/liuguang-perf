@@ -10,7 +10,7 @@
 
   const CONTROL = '/data/adb/modules/liuguang_perf/script/control.sh';
   const MODES = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
-  const FLAGS = ['burst', 'battery_guard', 'thermal_guard'];
+  const FLAGS = ['burst', 'battery_guard', 'thermal_guard', 'threads', 'display_oc', 'display_pin'];
   const TUNE_KEYS = ['load_hi', 'load_mid', 'load_low', 'idle_ticks', 'batt_low', 'burst_sec'];
   let seq = 0;
 
@@ -96,6 +96,35 @@
       if (args.length !== 2 || TUNE_KEYS.indexOf(args[0]) === -1) throw new Error('未知调参项');
       if (!validUint(args[1], 0, 999)) throw new Error('无效的数值');
       return base + 'tune ' + args[0] + ' ' + String(Number(args[1]));
+    }
+    if (action === 'threads') {
+      if (args.length === 1 && (args[0] === 'on' || args[0] === 'off' || args[0] === 'clear' || args[0] === 'info')) {
+        return base + 'threads ' + args[0];
+      }
+      if (args.length === 2 && args[0] === 'strategy' && (args[1] === 'smart' || args[1] === 'prime')) {
+        return base + 'threads strategy ' + args[1];
+      }
+      throw new Error('无效的线程调度指令');
+    }
+    if (action === 'display') {
+      if (args.length === 1 && (args[0] === 'info' || args[0] === 'restore' || args[0] === 'detect')) {
+        return base + 'display ' + args[0];
+      }
+      if (args.length === 2 && args[0] === 'hz') {
+        if (args[1] === 'auto') return base + 'display hz auto';
+        if (!validUint(args[1], 24, 300)) throw new Error('刷新率需在 24–300 Hz 之间');
+        return base + 'display hz ' + String(Number(args[1]));
+      }
+      if (args.length === 2 && args[0] === 'sf') {
+        if (args[1] === 'off') return base + 'display sf off';
+        if (!validUint(args[1], 0, 31)) throw new Error('SF 配置索引需在 0–31 之间');
+        return base + 'display sf ' + String(Number(args[1]));
+      }
+      if (args.length === 2 && args[0] === 'pin') {
+        if (!validOnOff(args[1])) throw new Error('开关值只能是 on / off');
+        return base + 'display pin ' + args[1];
+      }
+      throw new Error('无效的屏幕超频指令');
     }
     if (action === 'logline') {
       if (args.length !== 3) throw new Error('日志参数不足');

@@ -19,6 +19,8 @@
 
 ENGINE=$LG_MODDIR/script/engine.sh
 CPU_POLICY=$LG_MODDIR/script/cpu_policy.sh
+THREADS_SCRIPT=$LG_MODDIR/script/threads.sh
+DISPLAY_SCRIPT=$LG_MODDIR/script/display.sh
 TABLE=$LG_MODDIR/soc_profiles.tsv
 INDEX=$LG_MODDIR/soc_index.tsv
 ALIAS=$LG_MODDIR/soc_alias.tsv
@@ -36,12 +38,23 @@ fail() {
     exit 1
 }
 
+state_kv_get() { # file key
+    [ -f "$1" ] || return 0
+    sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1
+}
+
 # ---------- 默认配置 ----------
 ensure_defaults() {
     lg_ensure_dirs || return 1
     for k in enabled auto burst battery_guard thermal_guard; do
         [ -f "$CONF/$k" ] || conf_set "$k" on
     done
+    [ -f "$CONF/threads" ] || conf_set threads off
+    [ -f "$CONF/threads_strategy" ] || conf_set threads_strategy smart
+    [ -f "$CONF/display_oc" ] || conf_set display_oc off
+    [ -f "$CONF/display_hz" ] || conf_set display_hz auto
+    [ -f "$CONF/display_pin" ] || conf_set display_pin on
+    [ -f "$CONF/display_sf" ] || conf_set display_sf off
     [ -f "$CONF/manual_mode" ] || conf_set manual_mode performance
     [ -f "$CONF/screen_off_mode" ] || conf_set screen_off_mode powersave
     if [ ! -f "$CONF/tunables.conf" ]; then
@@ -213,6 +226,7 @@ profile_rows() { # soc
 cmd_init() {
     ensure_defaults || fail "无法创建运行时目录 $RUNTIME"
     sh "$CPU_POLICY" snapshot >/dev/null 2>&1
+    sh "$DISPLAY_SCRIPT" detect >/dev/null 2>&1 || :
     di=$(detect_soc)
     di_soc=${di%%"$TAB"*}
     di_src=${di#*"$TAB"}
@@ -253,6 +267,28 @@ cmd_status() {
     printf 'thermal_guard\t%s\n' "$(conf_get thermal_guard on)"
     printf 'manual_mode\t%s\n' "$(conf_get manual_mode performance)"
     printf 'screen_off_mode\t%s\n' "$(conf_get screen_off_mode powersave)"
+    cs_thr_pkg=- cs_thr_bound=0
+    if [ -f "$STATE/thread_info" ]; then
+        IFS="$TAB" read -r cs_thr_pkg cs_thr_strat cs_thr_bound cs_thr_ts < "$STATE/thread_info" 2>/dev/null
+    fi
+    [ -n "$cs_thr_pkg" ] || cs_thr_pkg=-
+    case "$cs_thr_bound" in ''|*[!0-9]*) cs_thr_bound=0 ;; esac
+    printf 'threads\t%s\n' "$(conf_get threads off)"
+    printf 'threads_strategy\t%s\n' "$(conf_get threads_strategy smart)"
+    printf 'threads_bound\t%s\n' "$cs_thr_bound"
+    printf 'threads_pkg\t%s\n' "$cs_thr_pkg"
+    printf 'threads_supported\t%s\n' "$(command -v taskset >/dev/null 2>&1 && printf 1 || printf 0)"
+    printf 'display_oc\t%s\n' "$(conf_get display_oc off)"
+    printf 'display_hz\t%s\n' "$(conf_get display_hz auto)"
+    printf 'display_pin\t%s\n' "$(conf_get display_pin on)"
+    printf 'display_sf\t%s\n' "$(conf_get display_sf off)"
+    printf 'display_modes\t%s\n' "$(cat "$STATE/display_modes" 2>/dev/null)"
+    printf 'display_stock_max\t%s\n' "$(state_kv_get "$STATE/display_info" stock)"
+    printf 'display_target\t%s\n' "$(state_kv_get "$STATE/display_info" target)"
+    printf 'display_peak\t%s\n' "$(state_kv_get "$STATE/display_info" peak)"
+    printf 'display_min\t%s\n' "$(state_kv_get "$STATE/display_info" min)"
+    printf 'display_oc_now\t%s\n' "$(state_kv_get "$STATE/display_info" oc)"
+    printf 'display_sf_state\t%s\n' "$(state_kv_get "$STATE/display_info" sf)"
     printf 'heartbeat\t%s\n' "$(cat "$STATE/heartbeat" 2>/dev/null || printf 0)"
     printf 'now\t%s\n' "$(now_epoch)"
 }
@@ -355,11 +391,28 @@ cmd_auto() {
 cmd_set() {
     cs_k=$1
     cs_v=$2
-    case "$cs_k" in burst|battery_guard|thermal_guard) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
+    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
     case "$cs_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
     conf_set "$cs_k" "$cs_v" || fail "写入 $cs_k 失败"
+    case "$cs_k" in
+        threads)
+            if [ "$cs_v" = off ]; then sh "$THREADS_SCRIPT" clear >/dev/null 2>&1 || :; fi
+            run_tick_quiet ;;
+        display_oc)
+            if [ "$cs_v" = on ]; then
+                if ! sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1; then
+                    conf_set display_oc off
+                    lg_log warn control "开启屏幕超频失败：无法写入刷新率设置"
+                    fail "开启屏幕超频失败：无法写入刷新率设置（请查看诊断与日志）"
+                fi
+            else
+                sh "$DISPLAY_SCRIPT" restore >/dev/null 2>&1 || :
+            fi ;;
+        display_pin)
+            if flag_on display_oc; then sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || :; fi ;;
+        *) run_tick_quiet ;;
+    esac
     lg_log info control "开关 $cs_k=$cs_v"
-    run_tick_quiet
     printf 'ok\tset\t%s\t%s\n' "$cs_k" "$cs_v"
 }
 
@@ -376,12 +429,15 @@ cmd_engine() {
                 ce_i=$((ce_i + 1))
             done
             lg_log info control "调度服务已开启"
+            if flag_on display_oc; then sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || :; fi
             printf 'ok\tengine\ton\n' ;;
         off)
             conf_set enabled off || fail "写入 enabled 失败"
             sh "$ENGINE" stop >/dev/null 2>&1
             sh "$CPU_POLICY" restore >/dev/null 2>&1
-            lg_log info control "调度服务已暂停，CPU 频率已恢复开机边界"
+            sh "$THREADS_SCRIPT" clear >/dev/null 2>&1 || :
+            sh "$DISPLAY_SCRIPT" restore >/dev/null 2>&1 || :
+            lg_log info control "调度服务已暂停，CPU 频率已恢复开机边界，线程亲和性与屏幕刷新率已还原"
             printf 'ok\tengine\toff\n' ;;
         *) fail "usage: engine on|off" ;;
     esac
@@ -579,6 +635,86 @@ cmd_tune() {
     printf 'ok\ttune\t%s\t%s\n' "$cu_k" "$cu_v"
 }
 
+# ---------- 线程调度 ----------
+cmd_threads() {
+    ct_act=${1:-info}
+    case "$ct_act" in
+        on|off)
+            conf_set threads "$ct_act" || fail "写入 threads 失败"
+            if [ "$ct_act" = off ]; then sh "$THREADS_SCRIPT" clear >/dev/null 2>&1 || :; fi
+            lg_log info control "线程调度：$ct_act"
+            run_tick_quiet
+            printf 'ok\tthreads\t%s\n' "$ct_act" ;;
+        strategy)
+            ct_val=$2
+            case "$ct_val" in smart|prime) ;; *) fail "线程策略仅支持 smart / prime" ;; esac
+            conf_set threads_strategy "$ct_val" || fail "写入 threads_strategy 失败"
+            lg_log info control "线程策略：$ct_val"
+            run_tick_quiet
+            printf 'ok\tthreads\tstrategy\t%s\n' "$ct_val" ;;
+        clear)
+            sh "$THREADS_SCRIPT" clear >/dev/null 2>&1 || :
+            printf 'ok\tthreads\tclear\n' ;;
+        info)
+            sh "$THREADS_SCRIPT" info 2>/dev/null ;;
+        *) fail "usage: threads on|off|strategy smart|prime|clear|info" ;;
+    esac
+}
+
+# ---------- 屏幕超频 ----------
+cmd_display() {
+    cd_act=${1:-info}
+    case "$cd_act" in
+        info)
+            sh "$DISPLAY_SCRIPT" info 2>/dev/null | while IFS="$TAB" read -r cdk cdv; do
+                printf 'display_%s\t%s\n' "$cdk" "$cdv"
+            done ;;
+        hz)
+            cd_v=$2
+            case "$cd_v" in
+                auto) ;;
+                *)
+                    valid_uint "$cd_v" && [ "$cd_v" -ge 24 ] && [ "$cd_v" -le 300 ] ||
+                        fail "刷新率需为 auto 或 24–300 的整数 Hz" ;;
+            esac
+            conf_set display_hz "$cd_v" || fail "写入 display_hz 失败"
+            if flag_on display_oc; then
+                sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || fail "已保存目标 ${cd_v}Hz，但写入系统刷新率设置失败"
+            fi
+            lg_log info control "屏幕刷新率目标：$cd_v"
+            printf 'ok\tdisplay\thz\t%s\n' "$cd_v" ;;
+        sf)
+            cd_sf=$2
+            case "$cd_sf" in
+                off) ;;
+                *)
+                    valid_uint "$cd_sf" && [ "$cd_sf" -le 31 ] ||
+                        fail "SF 配置索引需为 off 或 0–31" ;;
+            esac
+            conf_set display_sf "$cd_sf" || fail "写入 display_sf 失败"
+            if flag_on display_oc; then sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || :; fi
+            lg_log info control "SurfaceFlinger backdoor 索引：$cd_sf"
+            printf 'ok\tdisplay\tsf\t%s\n' "$cd_sf" ;;
+        pin)
+            cd_v=$2
+            case "$cd_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
+            conf_set display_pin "$cd_v" || fail "写入 display_pin 失败"
+            if flag_on display_oc; then
+                sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || fail "已保存，但写入系统刷新率设置失败"
+            fi
+            printf 'ok\tdisplay\tpin\t%s\n' "$cd_v" ;;
+        detect)
+            sh "$DISPLAY_SCRIPT" detect >/dev/null 2>&1 || fail "检测面板刷新率失败"
+            printf 'ok\tdisplay\tdetect\n' ;;
+        restore)
+            conf_set display_oc off || fail "写入 display_oc 失败"
+            sh "$DISPLAY_SCRIPT" restore >/dev/null 2>&1 || :
+            lg_log info control "已恢复系统原始刷新率并关闭屏幕超频"
+            printf 'ok\tdisplay\trestore\n' ;;
+        *) fail "usage: display info|hz auto|24-300|sf off|0-31|pin on|off|detect|restore" ;;
+    esac
+}
+
 # ---------- 诊断 ----------
 cmd_diag() {
     di_now=$(now_epoch)
@@ -681,6 +817,33 @@ cmd_diag() {
     else
         printf 'd\twarn\t备份目录\t无法写入 %s/Download，导出 / 导入不可用\n' "$SDCARD"
     fi
+    # 线程调度
+    di_tsup=0; command -v taskset >/dev/null 2>&1 && di_tsup=1
+    di_tinfo=$(sh "$THREADS_SCRIPT" info 2>/dev/null)
+    di_tcl=$(printf '%s\n' "$di_tinfo" | sed -n 's/^clusters\t//p' | head -n 1)
+    di_ttop=$(printf '%s\n' "$di_tinfo" | sed -n 's/^top_mask\t//p' | head -n 1)
+    di_tbound=$(printf '%s\n' "$di_tinfo" | sed -n 's/^bound\t//p' | head -n 1)
+    if [ "$di_tsup" = 1 ] && valid_uint "$di_tcl"; then
+        if flag_on threads; then
+            printf 'd\tok\t线程调度\ttaskset 可用，%s 个簇，最高频簇掩码 0x%s；已开启（当前绑定 %s 个关键线程）\n' "$di_tcl" "${di_ttop:-?}" "${di_tbound:-0}"
+        else
+            printf 'd\tok\t线程调度\ttaskset 可用，%s 个簇，最高频簇掩码 0x%s（当前未开启）\n' "$di_tcl" "${di_ttop:-?}"
+        fi
+    else
+        printf 'd\twarn\t线程调度\t缺少 taskset 或 cpufreq 拓扑，线程绑核不可用\n'
+    fi
+    # 屏幕超频
+    di_dmodes=$(cat "$STATE/display_modes" 2>/dev/null)
+    di_dstock=$(state_kv_get "$STATE/display_info" stock)
+    di_dpeak=$(state_kv_get "$STATE/display_info" peak)
+    di_dmin=$(state_kv_get "$STATE/display_info" min)
+    if command -v settings >/dev/null 2>&1 && [ -n "$di_dmodes" ]; then
+        printf 'd\tok\t屏幕超频\t面板档位 %s Hz（最高 %s Hz），当前 peak=%s Hz / min=%s Hz，%s\n' "$(printf '%s' "$di_dmodes" | tr ' ' '/')" "${di_dstock:-?}" "${di_dpeak:-?}" "${di_dmin:-?}" "$(flag_on display_oc && printf '屏幕超频已开启' || printf '未开启')"
+    elif ! command -v settings >/dev/null 2>&1; then
+        printf 'd\twarn\t屏幕超频\t缺少 settings 命令，无法写入系统刷新率设置\n'
+    else
+        printf 'd\twarn\t屏幕超频\t未检测到面板刷新率档位，可在屏幕超频卡片中手动填写 24–300 Hz 并应用\n'
+    fi
 }
 
 # ---------- 日志 ----------
@@ -716,6 +879,12 @@ cmd_backup() {
         printf 'burst=%s\n' "$(conf_get burst on)"
         printf 'battery_guard=%s\n' "$(conf_get battery_guard on)"
         printf 'thermal_guard=%s\n' "$(conf_get thermal_guard on)"
+        printf 'threads=%s\n' "$(conf_get threads off)"
+        printf 'threads_strategy=%s\n' "$(conf_get threads_strategy smart)"
+        printf 'display_oc=%s\n' "$(conf_get display_oc off)"
+        printf 'display_hz=%s\n' "$(conf_get display_hz auto)"
+        printf 'display_pin=%s\n' "$(conf_get display_pin on)"
+        printf 'display_sf=%s\n' "$(conf_get display_sf off)"
         printf 'manual_mode=%s\n' "$(conf_get manual_mode performance)"
         printf 'screen_off_mode=%s\n' "$(conf_get screen_off_mode powersave)"
         printf '[tunables]\n'
@@ -748,6 +917,7 @@ cmd_import() {
     [ -f "$ci_f" ] || fail "未找到备份文件：$ci_f"
     ci_sec=
     ci_enabled= ci_auto= ci_burst= ci_bg= ci_tg= ci_manual= ci_screen=
+    ci_threads= ci_tstrat= ci_doc= ci_dhz= ci_dpin= ci_dsf=
     ci_hi= ci_mid= ci_low= ci_idle= ci_batt= ci_burst_sec=
     ci_rules="$RUNTIME/.import.rules.$$"
     ci_custom="$RUNTIME/.import.custom.$$"
@@ -770,7 +940,7 @@ cmd_import() {
             flags)
                 ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
                 case "$ci_k" in
-                    enabled|auto|burst|battery_guard|thermal_guard)
+                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin)
                         case "$ci_v" in on|off) ;; *) fail "备份中的开关值无效：$ci_k=$ci_v" ;; esac ;;
                 esac
                 case "$ci_k" in
@@ -779,6 +949,24 @@ cmd_import() {
                     burst) ci_burst=$ci_v ;;
                     battery_guard) ci_bg=$ci_v ;;
                     thermal_guard) ci_tg=$ci_v ;;
+                    threads) ci_threads=$ci_v ;;
+                    threads_strategy)
+                        case "$ci_v" in smart|prime) ;; *) fail "备份中的线程策略无效：$ci_v" ;; esac
+                        ci_tstrat=$ci_v ;;
+                    display_oc) ci_doc=$ci_v ;;
+                    display_hz)
+                        case "$ci_v" in
+                            auto) ;;
+                            *) valid_uint "$ci_v" && [ "$ci_v" -ge 24 ] && [ "$ci_v" -le 300 ] || fail "备份中的刷新率无效：$ci_v" ;;
+                        esac
+                        ci_dhz=$ci_v ;;
+                    display_pin) ci_dpin=$ci_v ;;
+                    display_sf)
+                        case "$ci_v" in
+                            off) ;;
+                            *) valid_uint "$ci_v" && [ "$ci_v" -le 31 ] || fail "备份中的 SF 索引无效：$ci_v" ;;
+                        esac
+                        ci_dsf=$ci_v ;;
                     manual_mode) valid_mode "$ci_v" || fail "备份中的模式无效：$ci_v"; ci_manual=$ci_v ;;
                     screen_off_mode) valid_mode "$ci_v" || fail "备份中的熄屏模式无效：$ci_v"; ci_screen=$ci_v ;;
                 esac ;;
@@ -827,6 +1015,12 @@ cmd_import() {
     [ -n "$ci_tg" ] && conf_set thermal_guard "$ci_tg"
     [ -n "$ci_manual" ] && conf_set manual_mode "$ci_manual"
     [ -n "$ci_screen" ] && conf_set screen_off_mode "$ci_screen"
+    [ -n "$ci_threads" ] && conf_set threads "$ci_threads"
+    [ -n "$ci_tstrat" ] && conf_set threads_strategy "$ci_tstrat"
+    [ -n "$ci_doc" ] && conf_set display_oc "$ci_doc"
+    [ -n "$ci_dhz" ] && conf_set display_hz "$ci_dhz"
+    [ -n "$ci_dpin" ] && conf_set display_pin "$ci_dpin"
+    [ -n "$ci_dsf" ] && conf_set display_sf "$ci_dsf"
     tune_write_all "$cur_hi" "$cur_mid" "$cur_low" "${ci_idle:-$(tune_get idle_ticks)}" \
         "${ci_batt:-$(tune_get batt_low)}" "${ci_burst_sec:-$(tune_get burst_sec)}"
 
@@ -842,6 +1036,12 @@ cmd_import() {
     fi
     rm -f "$ci_rules" "$ci_custom"
     sh "$CPU_POLICY" snapshot >/dev/null 2>&1
+    if flag_on display_oc; then
+        sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || :
+    else
+        sh "$DISPLAY_SCRIPT" restore >/dev/null 2>&1 || :
+    fi
+    if ! flag_on threads; then sh "$THREADS_SCRIPT" clear >/dev/null 2>&1 || :; fi
     lg_log info control "已从备份导入配置（$ci_f）"
     if flag_on enabled; then sh "$ENGINE" tick >/dev/null 2>&1; fi
     printf 'ok\timport\t%s\n' "${ci_rc:-0}"
@@ -890,6 +1090,8 @@ case "$1" in
     caps) cmd_caps ;;
     tunables) cmd_tunables ;;
     tune) cmd_tune "${2:-}" "${3:-}" ;;
+    threads) cmd_threads "${2:-info}" "${3:-}" ;;
+    display) cmd_display "${2:-info}" "${3:-}" ;;
     diag) cmd_diag ;;
     logs) cmd_logs "${2:-80}" ;;
     logline) cmd_logline "${2:-}" "${3:-}" "${4:-}" ;;

@@ -17,6 +17,10 @@ THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
    - data/soc/*.json 的整理版本与 module/game.list 的核对补充清单取自该仓库。
    - 本项目未复制其 shell / JavaScript / CSS / HTML 代码；脚本、数据格式、WebUI、
      构建与测试均为重新编写。
+   - 线程调度的「渲染线程 / 主逻辑线程 → 高频簇」角色划分思路参考了该仓库独立线程
+     模块所封装的 AppOptR（作者 SutoLiu，GPL-3.0，https://gitee.com/sutoliu/AppOptR）
+     的规则语义；本项目未使用 AppOptR 的代码、配置或二进制，线程调度为纯 shell +
+     toybox taskset 的独立实现。
 
 3. 纳西妲主题插画（AI 生成同人素材）
    - module/webroot/img/nahida.png、module/webroot/img/nahida-avatar.png
