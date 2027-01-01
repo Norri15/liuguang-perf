@@ -59,6 +59,7 @@ ensure_defaults() {
     [ -f "$CONF/display_sf" ] || conf_set display_sf off
     [ -f "$CONF/manual_mode" ] || conf_set manual_mode performance
     [ -f "$CONF/screen_off_mode" ] || conf_set screen_off_mode powersave
+    [ -f "$CONF/cfb_unlock" ] || conf_set cfb_unlock on
     if [ ! -f "$CONF/tunables.conf" ]; then
         tune_write_all "$(tune_default load_hi)" "$(tune_default load_mid)" "$(tune_default load_low)" \
             "$(tune_default idle_ticks)" "$(tune_default batt_low)" "$(tune_default burst_sec)"
@@ -219,6 +220,9 @@ EOF
     printf 'tempwall_l2\t%s\n' "$(tempwall_val l2)"
     printf 'tempwall_l3\t%s\n' "$(tempwall_val l3)"
     printf 'tempwall_l4\t%s\n' "$(tempwall_val l4)"
+    printf 'cfb_unlock\t%s\n' "$(conf_get cfb_unlock on)"
+    printf 'cfb_present\t%s\n' "$(cfb_present && printf 1 || printf 0)"
+    printf 'cfb_state\t%s\n' "$(cfb_read)"
     printf 'display_oc\t%s\n' "$(conf_get display_oc off)"
     printf 'display_hz\t%s\n' "$(conf_get display_hz auto)"
     printf 'display_pin\t%s\n' "$(conf_get display_pin on)"
@@ -332,7 +336,7 @@ cmd_auto() {
 cmd_set() {
     cs_k=$1
     cs_v=$2
-    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
+    case "$cs_k" in burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock) ;; *) fail "未知开关：${cs_k:-空}" ;; esac
     case "$cs_v" in on|off) ;; *) fail "开关值只能是 on/off" ;; esac
     conf_set "$cs_k" "$cs_v" || fail "写入 $cs_k 失败"
     case "$cs_k" in
@@ -351,6 +355,11 @@ cmd_set() {
             fi ;;
         display_pin)
             if flag_on display_oc; then sh "$DISPLAY_SCRIPT" apply >/dev/null 2>&1 || :; fi ;;
+        cfb_unlock)
+            if [ "$cs_v" = off ]; then
+                cfb_restore
+            fi
+            run_tick_quiet ;;
         *) run_tick_quiet ;;
     esac
     lg_log info control "开关 $cs_k=$cs_v"
@@ -748,6 +757,20 @@ EOF
         adaptive) printf 'd\tok\tCPU 策略\t自适应模式（运行期簇布局与 %s 配置不同，按该模型各档比例 × 各 policy 真实最高频点折算）\n' "$di_soc" ;;
         *) printf 'd\twarn\tCPU 策略\t未匹配到平台功耗模型，使用通用百分比上限（55/75/90/95/100%%）\n' ;;
     esac
+    # OPLUS cpufreq_bouncing（CFB）厂商限频兼容
+    if cfb_present; then
+        di_cfb=$(cfb_read)
+        di_cfborig=$(cat "$STATE/cfb_orig" 2>/dev/null | tr -d ' \r\n')
+        if flag_on cfb_unlock; then
+            if [ "$di_cfb" = 0 ]; then
+                printf 'd\tok\t厂商限频兼容\t检测到 OPLUS cpufreq_bouncing（CFB），已关闭限频（原值 %s）；系统亮屏唤醒会重新启用，由引擎每拍看护；暂停 / 卸载时恢复原值\n' "${di_cfborig:-1}"
+            else
+                printf 'd\twarn\t厂商限频兼容\t检测到 OPLUS cpufreq_bouncing（CFB）仍为 enable=%s；下一拍将重新关闭并重写上限\n' "${di_cfb:-?}"
+            fi
+        else
+            printf 'd\twarn\t厂商限频兼容\t检测到 OPLUS cpufreq_bouncing（CFB），但 cfb_unlock=off；scaling_max_freq 可能被厂商限频覆盖\n'
+        fi
+    fi
     # 热区
     di_tz=0; di_tzy=0
     for di_z in "$SYSFS"/class/thermal/thermal_zone*; do
@@ -880,6 +903,7 @@ cmd_backup() {
         printf 'tempwall_l2=%s\n' "$(tempwall_val l2)"
         printf 'tempwall_l3=%s\n' "$(tempwall_val l3)"
         printf 'tempwall_l4=%s\n' "$(tempwall_val l4)"
+        printf 'cfb_unlock=%s\n' "$(conf_get cfb_unlock on)"
         printf 'threads=%s\n' "$(conf_get threads off)"
         printf 'threads_strategy=%s\n' "$(conf_get threads_strategy smart)"
         printf 'display_oc=%s\n' "$(conf_get display_oc off)"
@@ -919,7 +943,7 @@ cmd_import() {
     ci_sec=
     ci_enabled= ci_auto= ci_burst= ci_bg= ci_tg= ci_manual= ci_screen=
     ci_threads= ci_tstrat= ci_doc= ci_dhz= ci_dpin= ci_dsf=
-    ci_tw= ci_twl1= ci_twl2= ci_twl3= ci_twl4=
+    ci_tw= ci_twl1= ci_twl2= ci_twl3= ci_twl4= ci_cfb=
     ci_hi= ci_mid= ci_low= ci_idle= ci_batt= ci_burst_sec=
     ci_rules="$RUNTIME/.import.rules.$$"
     ci_custom="$RUNTIME/.import.custom.$$"
@@ -942,7 +966,7 @@ cmd_import() {
             flags)
                 ci_k=${ci_line%%=*}; ci_v=${ci_line#*=}
                 case "$ci_k" in
-                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall)
+                    enabled|auto|burst|battery_guard|thermal_guard|threads|display_oc|display_pin|tempwall|cfb_unlock)
                         case "$ci_v" in on|off) ;; *) fail "备份中的开关值无效：$ci_k=$ci_v" ;; esac ;;
                 esac
                 case "$ci_k" in
@@ -953,6 +977,7 @@ cmd_import() {
                     thermal_guard) ci_tg=$ci_v ;;
                     threads) ci_threads=$ci_v ;;
                     tempwall) ci_tw=$ci_v ;;
+                    cfb_unlock) ci_cfb=$ci_v ;;
                     tempwall_l1|tempwall_l2|tempwall_l3|tempwall_l4)
                         valid_uint "$ci_v" && [ "$ci_v" -ge 30 ] && [ "$ci_v" -le 110 ] || fail "备份中的温度墙无效：$ci_k=$ci_v"
                         case "$ci_k" in
@@ -1042,6 +1067,8 @@ cmd_import() {
     [ -n "$ci_dpin" ] && conf_set display_pin "$ci_dpin"
     [ -n "$ci_dsf" ] && conf_set display_sf "$ci_dsf"
     [ -n "$ci_tw" ] && conf_set tempwall "$ci_tw"
+    [ -n "$ci_cfb" ] && conf_set cfb_unlock "$ci_cfb"
+    if ! flag_on cfb_unlock; then cfb_restore; fi
     tempwall_write_all "$cur_tw1" "$cur_tw2" "$cur_tw3" "$cur_tw4" || :
     tune_write_all "$cur_hi" "$cur_mid" "$cur_low" "${ci_idle:-$(tune_get idle_ticks)}" \
         "${ci_batt:-$(tune_get batt_low)}" "${ci_burst_sec:-$(tune_get burst_sec)}"
@@ -1094,6 +1121,9 @@ cmd_device() {
         *) dv_stxt='generic（通用百分比）' ;;
     esac
     printf 'kv\tdevice\t应用策略\t%s\n' "$dv_stxt"
+    if cfb_present; then
+        printf 'kv\tdevice\t厂商限频\tcpufreq_bouncing（CFB）enable=%s，兼容开关 %s\n' "$(cfb_read)" "$(conf_get cfb_unlock on)"
+    fi
     printf 'kv\tdevice\t内存\t%s MB\n' "${dv_mem:-未知}"
     printf 'kv\tmodule\t版本\t%s\n' "$VERSION"
     printf 'kv\tmodule\t模块 ID\tliuguang_perf\n'

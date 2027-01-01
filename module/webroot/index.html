@@ -244,6 +244,16 @@
           <div class="btn-row"><button id="display-restore" class="btn ghost" type="button">恢复系统原刷新率并关闭</button></div>
         </article>
 
+        <article class="card" id="cfb-card" hidden>
+          <div class="card-head"><h3>厂商限频兼容（CFB）</h3><span class="pill" id="cfb-pill">未检测到</span></div>
+          <p class="hint">一加 / OPPO / realme 部分骁龙 8 Elite 机型启用了 cpufreq_bouncing（CFB）内核限频：它通过 freq_qos 压住频率，导致 root 写 scaling_max_freq 后回读不变（表现为上限写入失败）。检测到该节点时，本模块在调度期间临时写入 enable=0；系统每次亮屏 / 唤醒重新启用后，由引擎每拍重新关闭并重写上限；暂停调度、卸载或关闭本开关时恢复首次接管前的原值。</p>
+          <div class="switch-row">
+            <div><h3>关闭厂商限频以应用本模块上限</h3><p>仅当系统存在 /sys/module/cpufreq_bouncing/parameters/enable 时生效；关闭兼容会恢复系统原值，但 scaling_max_freq 可能继续被 CFB 覆盖。</p></div>
+            <button class="switch" type="button" role="switch" aria-checked="false" data-toggle="cfb_unlock" aria-label="厂商限频兼容开关"><span></span></button>
+          </div>
+          <p class="hint" id="cfb-status">读取中…</p>
+        </article>
+
         <article class="card">
           <div class="card-head"><h3>CPU 策略表</h3><span class="pill" id="caps-soc">—</span></div>
           <p class="hint" id="caps-note"></p>

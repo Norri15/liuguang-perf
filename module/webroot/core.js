@@ -10,7 +10,7 @@
 
   const CONTROL = '/data/adb/modules/liuguang_perf/script/control.sh';
   const MODES = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
-  const FLAGS = ['burst', 'battery_guard', 'thermal_guard', 'threads', 'display_oc', 'display_pin', 'tempwall'];
+  const FLAGS = ['burst', 'battery_guard', 'thermal_guard', 'threads', 'display_oc', 'display_pin', 'tempwall', 'cfb_unlock'];
   const TUNE_KEYS = ['load_hi', 'load_mid', 'load_low', 'idle_ticks', 'batt_low', 'burst_sec'];
   let seq = 0;
 

@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.3.1（2027-01-01，versionCode 202701015）
+
+修复 OnePlus 13 / OPLUS 骁龙 8 Elite 机型上 `scaling_max_freq` 写入被 `cpufreq_bouncing`（CFB）厂商限频覆盖、日志报「标准节点与 PPM 均被拒」的问题。
+
+### OPLUS CFB 厂商限频兼容
+
+- **原因**：OPLUS 内核模块 `cpufreq_bouncing` 通过 `freq_qos` 压住 CPU 频率，cpufreq 取所有 QoS 请求的最小值，所以 root 写 `scaling_max_freq` 后不生效、回读仍是被限频的值，`node_write` 回读校验失败。系统亮屏 / 唤醒还会把 CFB 重新启用。
+- **修复**（`common.sh`）：新增 `cfb_prepare` / `cfb_restore` / `cfb_read` 等函数。节点 `/sys/module/cpufreq_bouncing/parameters/enable` 存在且 `conf/cfb_unlock` 开启（默认 on）时，记录原值到 `state/cfb_orig`、写 `enable=0` 并回读确认，再写入本模块各簇上限。
+- **看护**：`cpu_policy.sh apply` 写上限前自动调用 `cfb_prepare`；`engine.sh tick` 每拍检查 CFB，一旦被系统重新置 1 就立即重关并强制重新 `apply` 当前模式与温控系数；关闭兼容开关、暂停调度、恢复开机频率、卸载或模块停用时 `cfb_restore` 写回原值并清理 `state/cfb_*`。
+- **开关与可观测性**：新增 `conf/cfb_unlock`（`control.sh set cfb_unlock on|off`，默认 on）；`status` 新增 `cfb_unlock`、`cfb_present`、`cfb_state`；`diag` 新增「厂商限频兼容」项（已关闭 / 等待接管 / 兼容关闭告警）；`device` 新增「厂商限频」行；WebUI 调校页新增「厂商限频兼容（CFB）」卡片，仅在检测到 CFB 节点时显示；备份 / 导入包含 `cfb_unlock`。
+- **测试**：shell 回归 294 → **320 项**（新增第 10 节：CFB 节点检测与关闭、原值记录、状态 / 诊断 / 设备输出、亮屏重启用后引擎看护重关并重写上限、关闭兼容恢复原值、暂停调度恢复原值与清理状态、备份导入 `cfb_unlock`），`core.js` 单测 79 → **80 项**；bash 与 dash 均通过，`shellcheck -S error` 无错。
+- **文档与版本**：`module.prop` v1.3.1（versionCode 202701015），README 新增 CFB 章节与边界说明，`docs/screenshots/about.png` 更新为 v1.3.1。
+
 ## v1.3.0（2027-01-01，versionCode 202701014）
 
 新增 **骁龙 8 Gen 3 及以上自动识别 cpufreq policy 并应用策略**：覆盖 8 Gen 3 / 8s Gen 3 / 8 Elite / 8 Gen 5 / 8 Elite Gen 5 / 8 Elite Gen 6 / 8 Elite Extreme Gen 6，布局不一致自动转自适应折算，频点偏差自动等比校正。

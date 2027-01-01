@@ -196,6 +196,12 @@ do_apply() { # mode [thermal_pct]
     lock_acquire cpu_policy 20 || { cpu_log "另一个 CPU 策略实例正在运行，跳过模式 $aa_mode"; return 1; }
     ppm_clear
     snapshot_boot || :
+    # OPLUS CFB 厂商限频兼容：写上限前先临时关闭 cpufreq_bouncing，否则 scaling_max_freq 回读不变
+    cfb_prepare
+    cfb_rc=$?
+    if [ "$cfb_rc" = 1 ]; then
+        cpu_log "检测到 OPLUS cpufreq_bouncing（CFB）但写入 enable=0 失败，scaling_max_freq 可能被厂商限频覆盖"
+    fi
     # 每拍只探测一次运行期 cpufreq policy，后续自动识别 / 策略表 / 自适应 / 通用兜底共用
     aa_plist="$RUNTIME/.policies.$$"
     soc_probe_policies > "$aa_plist" 2>/dev/null
@@ -343,6 +349,8 @@ do_restore() {
     for rd in "$DEV/cpuctl/top-app" "$DEV/cpuctl/foreground"; do
         [ -e "$rd/cpu.uclamp.min" ] && node_write "$rd/cpu.uclamp.min" 0 2>/dev/null
     done
+    # 还原开机边界后再恢复 OPLUS CFB 原值（通常 enable=1）
+    cfb_restore
     rm -f "$STATE/cur_mode" "$STATE/applied_pct" "$STATE/applied_source" "$STATE/counters" 2>/dev/null
     lock_release cpu_policy
     printf 'ok\trestore\n'

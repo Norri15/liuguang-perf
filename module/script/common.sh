@@ -595,3 +595,56 @@ detect_soc() {
         printf '__generic__\tgeneric'
     fi
 }
+
+
+# ---------- OPLUS cpufreq_bouncing（CFB）厂商限频兼容 ----------
+# 一加 / OPPO / realme 部分骁龙 8 Elite 机型的内核模块 cpufreq_bouncing 通过 freq_qos
+# 压住频率，root 写 scaling_max_freq 后回读不变（表现为上限写入失败）。节点存在且
+# conf/cfb_unlock 未关闭时：写入 enable=0 释放限制；系统每次亮屏 / 唤醒会重新置 1，
+# 由引擎每拍看护重关并强制重写上限；暂停 / 卸载 / 关闭开关时恢复首次接管前的原值。
+cfb_node() { printf '%s' "$SYSFS/module/cpufreq_bouncing/parameters/enable"; }
+cfb_present() { [ -e "$(cfb_node)" ]; }
+cfb_read() {
+    cfb_v=
+    if [ -r "$(cfb_node)" ]; then
+        cfb_v=$(cat "$(cfb_node)" 2>/dev/null | tr -d ' \r\n')
+    fi
+    printf '%s' "$cfb_v"
+}
+
+# 返回值：0 无节点 / 兼容开关关闭 / 原本已关闭；2 原本启用并已关闭（调用方应重写上限）；1 关闭失败
+cfb_prepare() {
+    cfb_present || return 0
+    flag_on cfb_unlock || return 0
+    cfb_cur=$(cfb_read)
+    case "$cfb_cur" in 0|1) ;; *) return 1 ;; esac
+    if [ ! -f "$STATE/cfb_orig" ]; then
+        printf '%s\n' "$cfb_cur" > "$STATE/cfb_orig" 2>/dev/null
+    fi
+    if [ "$cfb_cur" = 0 ]; then
+        [ -f "$STATE/cfb_active" ] || printf '1\n' > "$STATE/cfb_active" 2>/dev/null
+        return 0
+    fi
+    chmod 0666 "$(cfb_node)" 2>/dev/null
+    printf '0\n' > "$(cfb_node)" 2>/dev/null || return 1
+    [ "$(cfb_read)" = 0 ] || return 1
+    printf '1\n' > "$STATE/cfb_active" 2>/dev/null
+    if [ ! -f "$STATE/cfb_logged" ]; then
+        printf '1\n' > "$STATE/cfb_logged" 2>/dev/null
+        lg_log info cpu "检测到 OPLUS cpufreq_bouncing（CFB）厂商限频：已临时关闭 enable=0 以应用本模块上限（暂停 / 卸载 / 关闭兼容开关时恢复）"
+    fi
+    return 2
+}
+
+cfb_restore() {
+    if cfb_present && { [ -f "$STATE/cfb_active" ] || [ -f "$STATE/cfb_orig" ]; }; then
+        cfb_orig=$(cat "$STATE/cfb_orig" 2>/dev/null | tr -d ' \r\n')
+        case "$cfb_orig" in 0|1) ;; *) cfb_orig=1 ;; esac
+        chmod 0666 "$(cfb_node)" 2>/dev/null
+        if printf '%s\n' "$cfb_orig" > "$(cfb_node)" 2>/dev/null; then
+            lg_log info cpu "已恢复 cpufreq_bouncing enable=${cfb_orig}"
+        fi
+    fi
+    rm -f "$STATE/cfb_active" "$STATE/cfb_logged" "$STATE/cfb_orig" 2>/dev/null
+    return 0
+}

@@ -485,6 +485,9 @@ do_tick() {
 
     # ---- 应用 ----
     NEED_APPLY=0
+    # OPLUS CFB 看护：系统每次亮屏 / 唤醒都会重新启用 cpufreq_bouncing，本拍重新关闭并强制重写上限
+    cfb_prepare
+    if [ $? -eq 2 ]; then NEED_APPLY=1; fi
     if [ -z "$CUR" ] || [ "$WANT" != "$CUR" ] || [ "$PCT" != "$OLD_PCT" ]; then
         NEED_APPLY=1
     fi

@@ -528,7 +528,7 @@ ck_contains "logs 行" "$(ctrl logs 20)" "l${TAB}"
 d_out=$(ctrl diag)
 ck_contains "diag SoC 检查" "$d_out" "d${TAB}ok${TAB}SoC 功耗模型"
 ck "diag 行数 >= 8" "1" "$([ "$(printf '%s\n' "$d_out" | grep -c "^d${TAB}")" -ge 8 ] && echo 1 || echo 0)"
-ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.0"
+ck_contains "device 版本" "$(ctrl device)" "kv${TAB}module${TAB}版本${TAB}v1.3.1"
 ck_contains "device 内存" "$(ctrl device)" "kv${TAB}device${TAB}内存${TAB}8000 MB"
 
 # 备份 / 导入
@@ -993,6 +993,68 @@ ck "cpuN/cpufreq 回退写入簇0" "792718" "$(cat "$FX/sys/devices/system/cpu/c
 ck "cpuN/cpufreq 回退写入簇2" "1033677" "$(cat "$FX/sys/devices/system/cpu/cpu5/cpufreq/scaling_max_freq")"
 ck "cpuN/cpufreq 回退来源 table" "table" "$(cat "$WORK/rt/state/applied_source" 2>/dev/null)"
 ck_contains "cpuN/cpufreq 回退 status 策略 table" "$(ctrl status)" "soc_strategy${TAB}table"
+
+# =====================================================================
+# 10. OPLUS cpufreq_bouncing（CFB）厂商限频兼容
+# =====================================================================
+printf '== 10. CFB 厂商限频兼容 ==\n'
+
+fresh_init
+ck_contains "无 CFB 节点时 cfb_present=0" "$(ctrl status)" "cfb_present${TAB}0"
+
+# 模拟 OnePlus 13 的 CFB 节点初始 enable=1：应用策略前临时关闭并记录原值
+CFB="$FX/sys/module/cpufreq_bouncing/parameters/enable"
+mkdir -p "$FX/sys/module/cpufreq_bouncing/parameters"
+printf '1\n' > "$CFB"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "apply 自动关闭 CFB" "0" "$(cat "$CFB")"
+ck "记录 CFB 原值 1" "1" "$(cat "$WORK/rt/state/cfb_orig" 2>/dev/null)"
+ck_contains "日志记录 CFB 兼容" "$(ctrl logs 20)" "cpufreq_bouncing（CFB）厂商限频"
+ck_contains "status cfb_present=1" "$(ctrl status)" "cfb_present${TAB}1"
+ck_contains "status cfb_state=0" "$(ctrl status)" "cfb_state${TAB}0"
+ck_contains "status cfb_unlock=on" "$(ctrl status)" "cfb_unlock${TAB}on"
+ck_contains "diag CFB 已关闭" "$(ctrl diag)" "厂商限频兼容${TAB}检测到 OPLUS cpufreq_bouncing（CFB），已关闭限频"
+ck_contains "diag CFB 原值 1" "$(ctrl diag)" "原值 1"
+ck_contains "device 厂商限频行" "$(ctrl device)" "厂商限频${TAB}cpufreq_bouncing（CFB）enable=0"
+
+# 模拟系统亮屏 / 唤醒重新 enable=1 并把上限重置为硬件峰值：引擎下一拍重关 CFB 并重写上限
+printf '1\n' > "$CFB"
+printf '2270000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq"
+printf '3300000\n' > "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq"
+tick_quiet
+ck "引擎看护重关 CFB" "0" "$(cat "$CFB")"
+ck "引擎重写 performance 簇0" "1500000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+ck "引擎重写 performance 簇3" "2300000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq")"
+
+# 关闭兼容开关：恢复 CFB 原值、不再接管；重新开启后立即接管
+ctrl set cfb_unlock off >/dev/null 2>&1
+ck "关闭兼容恢复 CFB 原值" "1" "$(cat "$CFB")"
+ck_contains "status cfb_unlock=off" "$(ctrl status)" "cfb_unlock${TAB}off"
+ck_contains "diag CFB 兼容关闭告警" "$(ctrl diag)" "cfb_unlock=off"
+sh "$MOD/script/cpu_policy.sh" apply performance 100 >/dev/null 2>&1
+ck "兼容关闭后 apply 不改 CFB" "1" "$(cat "$CFB")"
+ctrl set cfb_unlock on >/dev/null 2>&1
+ck "重新开启兼容关闭 CFB" "0" "$(cat "$CFB")"
+
+# 暂停调度 / 恢复开机频率：恢复 CFB 原值并清理状态
+ctrl engine off >/dev/null 2>&1
+ck "暂停调度恢复 CFB 原值" "1" "$(cat "$CFB")"
+ck "暂停调度清理 cfb_orig" "0" "$([ -f "$WORK/rt/state/cfb_orig" ] && echo 1 || echo 0)"
+ck "暂停调度清理 cfb_active" "0" "$([ -f "$WORK/rt/state/cfb_active" ] && echo 1 || echo 0)"
+ck "暂停调度还原簇0 开机上限" "2270000" "$(cat "$FX/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq")"
+
+# 备份 / 导入 cfb_unlock
+fresh_init
+mkdir -p "$FX/sys/module/cpufreq_bouncing/parameters"
+printf '1\n' > "$CFB"
+ctrl set cfb_unlock off >/dev/null 2>&1
+ctrl backup >/dev/null 2>&1
+ck_contains "备份含 cfb_unlock=off" "$(cat "$WORK/sd/Download/liuguang_perf_backup.conf" 2>/dev/null)" "cfb_unlock=off"
+ctrl set cfb_unlock on >/dev/null 2>&1
+ck "导入前兼容开启已关 CFB" "0" "$(cat "$CFB")"
+ctrl import >/dev/null 2>&1
+ck_contains "导入恢复 cfb_unlock=off" "$(ctrl status)" "cfb_unlock${TAB}off"
+ck "导入关闭兼容后恢复 CFB 原值" "1" "$(cat "$CFB")"
 
 # =====================================================================
 # 汇总

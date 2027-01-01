@@ -29,7 +29,7 @@
   var MODE_ORDER = ['powersave', 'balance', 'performance', 'fast', 'crazy'];
   var SCREEN_OFF_MODES = ['powersave', 'balance', 'performance'];
 
-  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率', tempwall: '自定义温度墙' };
+  var TOGGLE_NAMES = { burst: '启动爆发', battery_guard: '低电量守护', thermal_guard: '温控闸门', threads: '线程调度', display_oc: '屏幕超频', display_pin: '锁定最低刷新率', tempwall: '自定义温度墙', cfb_unlock: '厂商限频兼容' };
 
   // 性能系（性能 / 极速 / 狂暴）自定义温度墙四档阈值
   var TEMPWALLS = [
@@ -382,7 +382,8 @@
       threads: st.threads === 'on' ? 'on' : 'off',
       display_oc: st.display_oc === 'on' ? 'on' : 'off',
       display_pin: st.display_pin === 'on' ? 'on' : 'off',
-      tempwall: st.tempwall === 'on' ? 'on' : 'off'
+      tempwall: st.tempwall === 'on' ? 'on' : 'off',
+      cfb_unlock: st.cfb_unlock !== 'off' ? 'on' : 'off'
     };
     var toggles = document.querySelectorAll('[data-toggle]');
     for (var j = 0; j < toggles.length; j++) {
@@ -598,6 +599,21 @@
     }
     if (dOn && dOcNow) dParts.push('超频是否生效取决于内核 / 面板');
     $('display-status').textContent = (dParts.length ? dParts.join(' · ') : '尚未检测面板刷新率') + '。';
+
+    // 厂商限频兼容（OPLUS cpufreq_bouncing / CFB）
+    var cfbPres = st2.cfb_present === '1';
+    $('cfb-card').hidden = !cfbPres;
+    if (cfbPres) {
+      var cfbUnlock = st2.cfb_unlock !== 'off';
+      var cfbVal = String(st2.cfb_state === undefined ? '' : st2.cfb_state);
+      $('cfb-pill').textContent = cfbUnlock ? (cfbVal === '0' ? '兼容生效中' : '等待接管') : '兼容已关闭';
+      $('cfb-pill').className = 'pill' + (cfbUnlock && cfbVal === '0' ? ' leaf-pill' : '');
+      $('cfb-status').textContent = cfbVal === ''
+        ? '未读取到 cpufreq_bouncing 状态。'
+        : ('cpufreq_bouncing 当前 enable=' + cfbVal + (cfbUnlock
+          ? '；调度期间由本模块每拍看护重新关闭，暂停调度 / 卸载 / 关闭兼容开关时恢复原值。'
+          : '；兼容开关已关闭，scaling_max_freq 可能被厂商限频覆盖。'));
+    }
     var table = $('caps-table');
     var caps = S.caps || { rows: [], gen: {} };
     if (caps.rows && caps.rows.length) {
@@ -979,12 +995,13 @@
     S.bridge = false;
     setConn('demo', '未检测到 KernelSU WebUI 桥接 · 当前为只读预览（示例数据）');
     S.status = {
-      version: 'v1.3.0', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
+      version: 'v1.3.1', soc: 'sdm8g3', soc_source: 'topology', profile_rows: '20',
       soc_strategy: 'table', soc_topology: '2:2270000:3:3150000:2:2960000:1:3300000:', policy_count: '4', daemon: 'running',
       enabled: 'on', mode: 'performance', want: 'performance', applied_pct: '100', thermal_level: '0',
       auto: 'on', burst: 'on', battery_guard: 'on', thermal_guard: 'on', manual_mode: 'performance',
       screen_off_mode: 'powersave', heartbeat: '0', now: '0',
       tempwall: 'off', tempwall_l1: '84', tempwall_l2: '88', tempwall_l3: '92', tempwall_l4: '95',
+      cfb_unlock: 'on', cfb_present: '0', cfb_state: '',
       threads: 'off', threads_strategy: 'smart', threads_bound: '0', threads_pkg: '-', threads_supported: '1',
       display_oc: 'off', display_hz: 'auto', display_pin: 'on', display_sf: 'off',
       display_modes: '60 90 120', display_stock_max: '120', display_target: '120', display_peak: '120', display_min: '60',
@@ -1056,7 +1073,7 @@
       { section: 'device', label: '架构', value: 'arm64-v8a' }, { section: 'device', label: '平台', value: 'pineapple / SM8650' },
       { section: 'device', label: 'SoC 配置', value: 'sdm8g3（topology）' }, { section: 'device', label: '应用策略', value: 'table（策略表）' },
       { section: 'device', label: '内存', value: '12288 MB' },
-      { section: 'module', label: '版本', value: 'v1.3.0' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
+      { section: 'module', label: '版本', value: 'v1.3.1' }, { section: 'module', label: '模块 ID', value: 'liuguang_perf' }
     ];
     setPage(PAGE_META[location.hash.replace('#', '')] ? location.hash.replace('#', '') : 'overview');
   }
